@@ -15,7 +15,7 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
   add-on refuses to start without it.
 - On the iPad, open `http://<ha>:8099/?token=<access_token>` once in Safari. It sets a cookie and
   redirects to `/`, so the token is not left in the address bar. Then Share → Add to Home Screen and
-  launch from the icon: full screen, nothing at the top. Tap the screen for the menu (at the bottom):
+  launch from the icon: full screen, without Safari's bars. Tap the screen for the menu:
   album, shuffle, upload. iOS may not share Safari's cookie with a Home Screen app, so the manifest
   served to a signed-in browser has a `start_url` of `/?token=…`: the token is stored on that device only,
   and each launch signs the app in. The manifest and icons are readable without the token; they hold no secret.

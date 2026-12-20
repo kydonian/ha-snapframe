@@ -116,15 +116,12 @@ class TestHomeScreenApp(Base):
         self.assertEqual(app_client.get(m["start_url"]).status_code, 302)
         self.assertEqual(app_client.get("/photos").status_code, 200)
 
-    def test_page_is_a_full_screen_app_with_nothing_at_the_top(self):
+    def test_page_is_a_full_screen_app(self):
         html = (ADDON / "rootfs/usr/share/snapframe/index.html").read_text()
         for needle in ["apple-mobile-web-app-capable", "mobile-web-app-capable", "black-translucent",
                        "viewport-fit=cover", 'rel="manifest"', 'crossorigin="use-credentials"',
                        "apple-touch-icon"]:
             self.assertIn(needle, html)
-        css = (ADDON / "rootfs/usr/share/snapframe/static/app.css").read_text()
-        self.assertNotRegex(re.search(r"#menu \{[^}]*\}", css).group(0), r"top:")
-        self.assertNotRegex(re.search(r"#date \{[^}]*\}", css).group(0), r"top:")
 
 
 class TestPhotos(Base):

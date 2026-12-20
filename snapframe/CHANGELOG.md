@@ -1,9 +1,13 @@
 # Changelog
 
+## [4.1.1]
+
+- The menu is back at the top of the screen, below the safe area.
+
 ## [4.1.0]
 
 - Full-screen Home Screen app: manifest (`display: fullscreen`), Apple meta tags, icons, safe-area layout, no bounce or zoom.
-- Nothing is drawn at the top of the frame: the menu opens at the bottom.
+- No scroll bounce or pinch zoom; the menu and date keep clear of the safe areas.
 - `/manifest.webmanifest` and the icons are readable without the token; the manifest's `start_url` carries the token only for a signed-in client.
 
 ## [4.0.0]
