@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.3.0]
+
+- Album source: `album_url` (password option) is the public link of an iCloud Shared Album, mirrored every `album_sync_minutes` (default 30) into the `Shared album` folder. No Apple credentials. Off when empty. A delete guard keeps removals back when a run would remove more than 10 photos or 20 % of the mirror, and clears itself. See the README.
+- HEIC/HEIF files are listed and shown as they are (the resize route already decodes them). The 10-minute JPEG-sidecar conversion is gone, and an uploaded HEIC is stored as received.
+- `/status` (token needed): when a client last used the frame, and the album source's state, for a monitor.
+- No longer true: "no outbound calls" holds only while `album_url` is empty. The only outbound code is `albumsync.py`, to Apple's shared-album hosts.
+
 ## [4.2.0]
 
 - The first tap asks for full screen (Fullscreen API, WebKit-prefixed fallback) where the browser has it; it is asked again after the app returns to the foreground or leaves full screen. Without the API, or if refused, the tap opens the menu as before.

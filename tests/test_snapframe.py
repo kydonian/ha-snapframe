@@ -34,6 +34,13 @@ def jpeg_bytes(size=(64, 48), date="2020:05:17 10:00:00", gps=True):
     return buf.getvalue()
 
 
+def heic_bytes(size=(32, 32)):
+    import pillow_heif
+    buf = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", size, "blue")).save(buf)
+    return buf.getvalue()
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -57,7 +64,7 @@ class TestAccess(Base):
     def test_every_route_but_health_needs_a_token(self):
         for method, url in [("get", "/"), ("get", "/config"), ("get", "/albums"), ("get", "/photos"),
                             ("get", "/photo/a.jpg"), ("get", "/meta/a.jpg"), ("get", "/static/app.js"),
-                            ("post", "/upload")]:
+                            ("get", "/status"), ("post", "/upload")]:
             with self.subTest(url=url):
                 self.assertEqual(getattr(self.c, method)(url).status_code, 401)
         self.assertEqual(self.c.get("/health").status_code, 200)
@@ -199,15 +206,64 @@ class TestUpload(Base):
         finally:
             Image.MAX_IMAGE_PIXELS = old
 
-    def test_heic_in_library_is_converted_and_original_kept(self):
-        import pillow_heif
-        heic = self.photos / "Trip" / "h.heic"
-        pillow_heif.from_pillow(Image.new("RGB", (32, 32), "blue")).save(heic)
-        os.utime(heic, (1, 1))
-        self.assertEqual(snapframe.convert_heic_in_library(self.photos.resolve(), 90), 1)
-        self.assertTrue((self.photos / "Trip" / "h.jpg").is_file())
-        self.assertTrue(heic.is_file())
-        self.assertEqual(snapframe.convert_heic_in_library(self.photos.resolve(), 90), 0)
+    def test_heic_upload_is_stored_as_received(self):
+        data = heic_bytes()
+        r = self.up(data, "Phone.HEIC", "Trip")
+        self.assertEqual(r.get_json(), {"ok": True, "saved": "Trip/Phone.heic"})
+        self.assertEqual((self.photos / "Trip" / "Phone.heic").read_bytes(), data)
+        self.assertFalse(list((self.photos / "Trip").glob("Phone*.jpg")))
+
+    def test_broken_heic_is_refused(self):
+        self.assertEqual(self.up(b"not a heic", "x.heic").status_code, 415)
+        self.assertFalse((self.photos / "x.heic").exists())
+
+
+class TestHeicIsShownAsItIs(Base):
+    def test_heic_is_listed_and_served_as_a_resized_jpeg_with_its_date(self):
+        data = heic_bytes()
+        (self.photos / "h.heic").write_bytes(data)
+        self.assertIn("h.heic", self.c.get("/photos", headers=AUTH).get_json()["photos"])
+        r = self.c.get("/photo/h.heic?w=512", headers=AUTH)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, "image/jpeg")
+        self.assertEqual(len(Image.open(io.BytesIO(r.data)).getexif()), 0)
+        self.assertEqual(self.c.get("/meta/h.heic", headers=AUTH).status_code, 200)
+        self.assertEqual((self.photos / "h.heic").read_bytes(), data)  # untouched, and no sidecar JPEG
+        self.assertFalse((self.photos / "h.jpg").exists())
+
+
+class TestStatus(Base):
+    def test_status_has_no_last_seen_until_a_client_uses_the_frame(self):
+        j = self.c.get("/status", headers=AUTH).get_json()
+        self.assertIsNone(j["last_seen"])
+        self.assertEqual(j["sync"], {"state": "disabled"})
+
+    def test_a_slideshow_request_counts_but_health_status_and_icons_do_not(self):
+        for url in ["/health", "/status", "/icon-180.png", "/manifest.webmanifest"]:
+            self.c.get(url, headers=AUTH)
+        self.assertIsNone(self.c.get("/status", headers=AUTH).get_json()["last_seen"])
+        self.c.get("/meta/a.jpg", headers=AUTH)
+        j = self.c.get("/status", headers=AUTH).get_json()
+        self.assertLessEqual(j["last_seen_age_s"], 5)
+        self.assertRegex(j["last_seen"], r"^\d{4}-\d\d-\d\dT")
+
+    def test_an_unauthorised_request_does_not_count(self):
+        self.c.get("/meta/a.jpg")
+        self.assertIsNone(self.c.get("/status", headers=AUTH).get_json()["last_seen"])
+
+    def test_last_seen_survives_a_restart(self):
+        path = Path(self.tmp.name) / "last_seen"
+        a = snapframe.create_app(TOKEN, self.photos, Path(self.tmp.name) / "c2", last_seen_path=path).test_client()
+        a.get("/photos", headers=AUTH)
+        b = snapframe.create_app(TOKEN, self.photos, Path(self.tmp.name) / "c2", last_seen_path=path).test_client()
+        self.assertIsNotNone(b.get("/status", headers=AUTH).get_json()["last_seen"])
+
+    def test_sync_status_is_passed_through(self):
+        class Sync:
+            def status(self):
+                return {"state": "holding", "held_removals": 12}
+        c = snapframe.create_app(TOKEN, self.photos, Path(self.tmp.name) / "c3", sync=Sync()).test_client()
+        self.assertEqual(c.get("/status", headers=AUTH).get_json()["sync"], {"state": "holding", "held_removals": 12})
 
 
 class TestAddonConfig(unittest.TestCase):
@@ -234,10 +290,19 @@ class TestAddonConfig(unittest.TestCase):
         self.assertIn("exit 1", run)
         self.assertNotRegex(run, r"(?i)smb|cifs|mount")
 
-    def test_no_outbound_network_code(self):
+    def test_the_server_itself_has_no_outbound_network_code(self):
+        # the only outbound code is albumsync.py's (tests/test_albumsync.py pins its hosts)
         code = (ADDON / "rootfs/usr/bin/snapframe.py").read_text()
         for word in ["urllib", "requests", "socket", "http.client", "subprocess", "nominatim"]:
             self.assertNotIn(word, code)
+
+    def test_album_link_is_a_password_option_off_by_default(self):
+        self.assertRegex(self.config, r"(?m)^  album_url: password$")
+        self.assertRegex(self.config, r'(?m)^  album_url: ""$')
+
+    def test_run_script_never_prints_the_album_link(self):
+        run = (ADDON / "rootfs/usr/bin/run.sh").read_text()
+        self.assertNotRegex(run, r"(echo|printf|bashio::log\.\w+)[^\n]*ALBUM_URL")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,44 @@
+{
+  "streamName": "Family",
+  "userFirstName": "Test",
+  "userLastName": "Owner",
+  "streamCtag": "FT=-@RU=00000000-0000-0000-0000-000000000000@S=1",
+  "itemsReturned": "4",
+  "photos": [
+    {
+      "photoGuid": "11111111-AAAA-4AAA-8AAA-000000000001",
+      "batchGuid": "BATCH-1",
+      "caption": "",
+      "dateCreated": "2024-05-17T10:00:00Z",
+      "batchDateCreated": "2024-05-18T09:00:00Z",
+      "width": "4032",
+      "height": "3024",
+      "derivatives": {
+        "2049": {"checksum": "chk-1-large", "fileSize": "900000", "width": "2049", "height": "1536", "state": "PostPublishedPending"},
+        "1024": {"checksum": "chk-1-small", "fileSize": "200000", "width": "1024", "height": "768"}
+      }
+    },
+    {
+      "photoGuid": "11111111-AAAA-4AAA-8AAA-000000000002",
+      "batchGuid": "BATCH-1",
+      "dateCreated": "2024-06-01T12:30:00Z",
+      "width": "3024",
+      "height": "4032",
+      "derivatives": {
+        "3024": {"checksum": "chk-2-orig", "fileSize": "2400000", "width": "3024", "height": "4032"}
+      }
+    },
+    {
+      "photoGuid": "11111111-AAAA-4AAA-8AAA-000000000003",
+      "batchGuid": "BATCH-2",
+      "dateCreated": "2024-06-02T08:00:00Z",
+      "mediaAssetType": "video",
+      "width": "1280",
+      "height": "720",
+      "derivatives": {
+        "PosterFrame": {"checksum": "chk-3-poster", "fileSize": "50000", "width": "1280", "height": "720"},
+        "720p": {"checksum": "chk-3-video", "fileSize": "9000000", "width": "1280", "height": "720"}
+      }
+    }
+  ]
+}

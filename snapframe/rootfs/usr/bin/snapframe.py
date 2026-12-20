@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""SnapFrame: token-protected photo frame server. Makes no outbound network calls."""
+"""SnapFrame: token-protected photo frame server.
+
+The only outbound calls are albumsync.py's, to Apple's shared-album servers, and only when album_url is set.
+"""
 
 import hashlib
 import hmac
@@ -11,10 +14,11 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pillow_heif
+from albumsync import AlbumSync
 from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory
 from PIL import Image, ImageDraw, ImageOps
 
@@ -24,14 +28,18 @@ Image.MAX_IMAGE_PIXELS = 100_000_000
 
 log = logging.getLogger("snapframe")
 
-# Photo file types the frame lists and serves.
-PHOTO_EXT = (".jpg", ".jpeg", ".png")
-# File types the upload accepts; every one is re-encoded to JPEG.
-UPLOAD_EXT = PHOTO_EXT + (".heic", ".heif")
+# Photo file types the frame lists and serves. HEIC/HEIF are shown as they are: the resize route decodes them.
+PHOTO_EXT = (".jpg", ".jpeg", ".png", ".heic", ".heif")
+# HEIC/HEIF, which an upload stores as received instead of re-encoding.
+HEIC_EXT = (".heic", ".heif")
+# File types the upload accepts. JPEG and PNG are re-encoded to JPEG (GPS dropped); HEIC is kept.
+UPLOAD_EXT = PHOTO_EXT
 # Largest accepted request body in bytes.
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 # Widths a client may ask for; anything else snaps to the closest.
 SIZES = (512, 1024, 1600, 2048)
+# The folder of the photo library that the album source owns.
+SYNC_FOLDER = "Shared album"
 ALBUM_RE = re.compile(r"^[^\W_][\w\- ().]{0,63}$")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December")
@@ -39,6 +47,10 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 # the health probe, the web app icon, and the manifest (which only reveals the token to a signed-in client).
 OPEN_ENDPOINTS = ("health", "icon", "manifest")
 COOKIE = "snapframe"
+# What a running slideshow asks for: any of these, from a signed-in client, counts as "the frame was seen".
+HEARTBEAT_ENDPOINTS = ("index", "config", "albums", "photos", "photo", "meta")
+# Least seconds between two writes of the last-seen time to disk.
+LAST_SEEN_WRITE_EVERY = 60
 ASSET_DIR = Path(os.environ.get("SNAPFRAME_ASSET_DIR", "/usr/share/snapframe"))
 
 
@@ -104,14 +116,42 @@ def store_as_jpeg(img, folder: Path, stem: str, quality: int) -> Path:
     return dest
 
 
+def store_verbatim(stream, folder: Path, stem: str, ext: str) -> Path:
+    """Store a HEIC/HEIF as received, once Pillow has shown that it opens and decodes."""
+    data = stream.read()
+    with Image.open(io.BytesIO(data)) as img:
+        img.load()
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = unique_path(folder, stem, ext)
+    dest.write_bytes(data)
+    return dest
+
+
 def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_start="",
-               sleep_end="", jpg_quality=90) -> Flask:
+               sleep_end="", jpg_quality=90, sync=None, last_seen_path=None) -> Flask:
     if len(token) < 16:
         raise ValueError("access token must be at least 16 characters")
     root = Path(photo_dir).resolve()
     cache = Path(cache_dir)
     expected_cookie = cookie_value(token)
     resize_lock = threading.Lock()
+    seen = {"at": None, "written": 0.0}
+    if last_seen_path:
+        try:
+            seen["at"] = float(Path(last_seen_path).read_text())
+        except (OSError, ValueError):
+            pass
+
+    def note_seen():
+        """Remember when a signed-in client last asked for the page, the list or a photo."""
+        now = time.time()
+        seen["at"] = now
+        if last_seen_path and now - seen["written"] >= LAST_SEEN_WRITE_EVERY:
+            seen["written"] = now
+            try:
+                Path(last_seen_path).write_text(str(now))
+            except OSError:
+                log.warning("could not store the last-seen time")
 
     app = Flask(__name__, static_folder=str(ASSET_DIR / "static"), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
@@ -138,6 +178,8 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
             return Response("Unauthorized", 401)
         if request.method == "POST" and not request.headers.get("X-Requested-With"):
             return Response("Forbidden", 403)
+        if request.method == "GET" and request.endpoint in HEARTBEAT_ENDPOINTS:
+            note_seen()
         return None
 
     @app.after_request
@@ -180,6 +222,18 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
     @app.route("/health")
     def health():
         return jsonify({"ok": True})
+
+    @app.route("/status")
+    def status():
+        """For a monitor (Home Assistant): when a client last used the frame, and how the album source is doing.
+        Carries no link, no file names."""
+        now = time.time()
+        at = seen["at"]
+        return jsonify({
+            "last_seen": datetime.fromtimestamp(at, timezone.utc).isoformat() if at else None,
+            "last_seen_age_s": int(now - at) if at else None,
+            "sync": sync.status() if sync else {"state": "disabled"},
+        })
 
     @app.route("/icon-<int:size>.png")
     def icon(size):
@@ -273,6 +327,10 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
         if Path(f.filename).suffix.lower() not in UPLOAD_EXT:
             return jsonify({"ok": False, "error": "unsupported file type"}), 415
         try:
+            if Path(f.filename).suffix.lower() in HEIC_EXT:
+                dest = store_verbatim(f.stream, root / album if album else root, safe_filename_stem(f.filename),
+                                      Path(f.filename).suffix.lower())
+                return jsonify({"ok": True, "saved": dest.relative_to(root).as_posix()})
             with Image.open(f.stream) as img:
                 img.load()
                 dest = store_as_jpeg(img, root / album if album else root,
@@ -288,47 +346,29 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
     return app
 
 
-def convert_heic_in_library(root: Path, quality: int) -> int:
-    """Make a JPEG next to every HEIC/HEIF in the library that has none. Originals are kept."""
-    done = 0
-    for path in list(root.rglob("*")):
-        rel = path.relative_to(root).parts
-        if (is_hidden(rel) or path.suffix.lower() not in (".heic", ".heif") or path.is_symlink()
-                or not path.is_file() or time.time() - path.stat().st_mtime < 30):
-            continue
-        if (path.parent / (path.stem + ".jpg")).exists():
-            continue
-        try:
-            with Image.open(path) as img:
-                img.load()
-                store_as_jpeg(img, path.parent, path.stem, quality)
-            done += 1
-        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as e:
-            log.warning("cannot convert %s: %s", path.name, e)
-    return done
-
-
 def main():
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
     from waitress import serve
     photo_dir = Path(os.environ["PHOTO_DIR"])
     quality = int(os.environ.get("JPG_QUALITY", "90"))
+    sync = None
+    link = os.environ.get("ALBUM_URL", "").strip()
+    if link:
+        try:
+            sync = AlbumSync(link, photo_dir, SYNC_FOLDER, Path(os.environ["DATA_DIR"]) / "albumsync.json")
+        except ValueError as e:
+            log.error("album source off: %s", e)
     app = create_app(os.environ["ACCESS_TOKEN"], photo_dir, os.environ["CACHE_DIR"],
                      int(os.environ.get("SLIDESHOW_SECONDS", "30")),
-                     os.environ.get("SLEEP_START", ""), os.environ.get("SLEEP_END", ""), quality)
-
-    def convert_forever():
-        while True:
-            try:
-                n = convert_heic_in_library(photo_dir.resolve(), quality)
-                if n:
-                    log.info("converted %d HEIC file(s)", n)
-            except Exception:
-                log.exception("HEIC scan failed")
-            time.sleep(600)
-
-    threading.Thread(target=convert_forever, daemon=True).start()
+                     os.environ.get("SLEEP_START", ""), os.environ.get("SLEEP_END", ""), quality,
+                     sync=sync, last_seen_path=Path(os.environ["DATA_DIR"]) / "last_seen")
+    if sync:
+        log.info("album source on, every %s min", os.environ.get("ALBUM_SYNC_MINUTES", "30"))
+        threading.Thread(target=sync.run_forever, args=(int(os.environ.get("ALBUM_SYNC_MINUTES", "30")),),
+                         daemon=True).start()
+    else:
+        log.info("album source off (no album_url)")
     log.info("serving %s on :8099", photo_dir)
     serve(app, host="0.0.0.0", port=8099, threads=8, max_request_body_size=MAX_UPLOAD_BYTES + 1024 * 1024)
 

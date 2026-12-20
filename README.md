@@ -20,10 +20,72 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
   served to a signed-in browser has a `start_url` of `/?token=…`: the token is stored on that device only,
   and each launch signs the app in. The manifest and icons are readable without the token; they hold no secret.
 - Photos live in the HA media folder under `snapframe/`; each subfolder is an album. Upload takes
-  JPEG, PNG and HEIC (30 MB each) and stores a JPEG with only its date kept. A HEIC copied into the folder is
-  converted to a JPEG next to it every 10 minutes; the original stays.
+  JPEG, PNG and HEIC (30 MB each). JPEG and PNG are stored as a JPEG with only its date kept; a HEIC is
+  stored as received. HEIC files (uploaded, copied in, or synced) are listed and shown as they are: the add-on decodes
+  them itself and the iPad is only ever sent a resized JPEG.
 - Options: [`config.yaml`](snapframe/config.yaml). `sleep_start`/`sleep_end` (`HH:MM`) blank the
   screen by the iPad's clock.
+
+## Album source: an iCloud Shared Album
+
+Set `album_url` (password option) to the **public link** of a Shared Album and the add-on mirrors that album into
+the library folder `Shared album/`, every `album_sync_minutes` (default 30). Leave it empty and the source is off; the
+add-on starts the same. Settings and checks: `albumsync.py` (module docstring), `tests/test_albumsync.py`.
+
+One-time, in Photos: create the album, add people, and turn on **Public Website** for it (album details, Manage
+Sharing; only its creator can). Copy the link (`https://www.icloud.com/sharedalbum/#<token>`). People add photos
+by hand; removing a photo from the album removes it from the frame.
+
+- **How it reads:** the same two calls icloud.com's public album page makes (`webstream`, `webasseturls`), then
+  downloads. No Apple ID, no password, no cookie: nothing here can sign in to, or change, anyone's iCloud.
+- **Resolution:** the largest version Apple lists for each photo (the original if the stream offers it; Apple's pages
+  disagree on whether shared albums keep originals, so that depends on how the album was made).
+- **HEIC:** kept as it is, never converted. Videos are skipped (the frame shows photos).
+- **Order:** by the date each photo was taken, which the sync gives the file.
+- **The link is a secret.** Anyone who has it can view the album, and Apple, not you, holds those photos
+  (shared albums are outside Advanced Data Protection). It is a password option, never logged, never in `/status`.
+  Turn Public Website off, or make a new album, to revoke it.
+- **Delete safety.** The sync only creates and removes files inside `Shared album/`, only under names it generated
+  (`<photo id>.jpg|png|heic`, ids checked) and recorded in `/data/albumsync.json`; it never lists-and-deletes, never
+  follows links, and leaves anything else in the folder alone. A run that would remove more than 10 photos or more
+  than 20 % of the mirror removes nothing, keeps everything and reports `holding` on `/status`. It clears itself: a
+  later run within the limits (the album came back) drops the hold; the identical removal seen for 24 hours goes
+  ahead (an album really cleared out). No approval is ever needed. New photos are added meanwhile.
+- **Unreachable album** (no network, Apple changed something, link revoked): the last good state stays, nothing is
+  removed, the frame shows what it had. `/status` says `unreachable`.
+- **Fragility:** these are Apple's unofficial web endpoints (used by open-source clients; Apple began answering with a
+  redirect in 2024). If they break, the frame keeps its photos and the album source needs an update.
+- Limits: 5,000 photos and videos per shared album (Apple).
+
+### Alternatives (not built; kept for when this is not enough)
+
+The album shows what people put in it, not Apple's Favorites flag. If the frame must follow the real **Favorites**
+album (heart on = shown, heart off = gone):
+
+- **icloudpd** ([icloud_photos_downloader](https://github.com/icloud-photos-downloader/icloud_photos_downloader)) on an
+  always-on machine, with `--album Favorites` (its Favorites smart album; `--library SharedSync-…` for an iCloud Shared
+  Photo Library), then mirror its folder into the library. It needs an Apple ID and password, and a 2FA code every 30 to 60
+  days. Its `--auto-delete` does not run with `--album`, so removal of un-favorited photos has to be your own step, with the
+  same guard as above. Keep it **read-only toward iCloud**: never pass `--delete-after-download`, `--keep-icloud-recent-days`
+  or `--delete-list` (the only code in icloudpd that writes to iCloud, `delete_photo`, is behind those three; it moves
+  photos to Recently Deleted, restorable for about 30 days). Pin the binary by version and checksum, and test that the
+  command line never contains those flags. Apple offers no read-only scope: a signed-in session can delete, so this
+  is a policy and a pin, not a guarantee.
+- **osxphotos** on a Mac signed in to Photos: `osxphotos export --update --cleanup --favorite` from the Mac's own Photos library. No web session to expire, but the whole library must sync onto that Mac,
+  which needs a logged-in session and Full Disk Access.
+
+## Status endpoint
+
+`GET /status` (token needed) returns the time a signed-in client last asked for the page, the list or a photo, and the
+album source's state, for a monitor. A running slideshow asks every few seconds, so a frame that has not been seen for a day
+has stopped (for example a sideloaded iPad app whose free-account signature expired after 7 days).
+
+```json
+{"last_seen": "2026-12-20T21:00:00+00:00", "last_seen_age_s": 12,
+ "sync": {"state": "ok", "photos": 120, "held_removals": 0, "last_ok": 1766264400.0, "last_attempt": 1766264400.0}}
+```
+
+`sync.state` is `disabled`, `ok`, `holding` (removals kept back by the guard) or `unreachable`.
 
 ## iPad limits
 
@@ -47,7 +109,8 @@ Sources: [MDN browser-compat-data for `Element.requestFullscreen`](https://githu
 
 - **Privileges:** the `media` folder, read-write, and port 8099/tcp. No `full_access`, privileged
   capabilities, host network, devices, or Supervisor/HA API access; AppArmor stays on.
-- **Outbound calls:** none. The code has no HTTP client, and `tests/test_snapframe.py` checks for one.
+- **Outbound calls:** none, unless `album_url` is set; then only `albumsync.py`'s, to Apple's shared-album servers
+  (below). `snapframe.py` has no HTTP client, and `tests/test_snapframe.py` checks for one.
 - **Access:** every route except `/health` needs the token (`X-SnapFrame-Token` header, or the
   cookie from the one-time URL). POSTs also need an `X-Requested-With` header. Plain HTTP: anyone who
   can sniff the LAN can read the token, so keep it on the trusted network.

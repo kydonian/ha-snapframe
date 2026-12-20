@@ -1,0 +1,8 @@
+{
+  "items": {
+    "chk-1-large": {"url_expiry": "2030-01-01T00:00:00Z", "url_location": "cvws.icloud-content.com", "url_path": "/S/ABC/photo-1.jpg?o=1"},
+    "chk-1-small": {"url_expiry": "2030-01-01T00:00:00Z", "url_location": "cvws.icloud-content.com", "url_path": "/S/ABC/photo-1-small.jpg"},
+    "chk-2-orig": {"url_expiry": "2030-01-01T00:00:00Z", "url_location": "cvws.icloud-content.com", "url_path": "/S/ABC/photo-2.heic?o=1"}
+  },
+  "locations": {"cvws.icloud-content.com": {"scheme": "https", "hosts": ["cvws.icloud-content.com"]}}
+}

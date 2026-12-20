@@ -1,7 +1,7 @@
 name: "SnapFrame"
-version: "4.2.0"
+version: "4.3.0"
 slug: "snapframe"
-description: "Photo frame for an old iPad or tablet: slideshow, albums, HEIC conversion, web upload. Token-protected, no outbound network calls."
+description: "Photo frame for an old iPad or tablet: slideshow, albums, HEIC shown as is, web upload, optional iCloud Shared Album source. Token-protected."
 url: "https://github.com/kydonian/ha-snapframe"
 arch:
   - aarch64
@@ -17,12 +17,16 @@ options:
   sleep_start: ""
   sleep_end: ""
   jpg_quality: 90
+  album_url: ""
+  album_sync_minutes: 30
 schema:
   access_token: password
   slideshow_seconds: int(3,300)
   sleep_start: str
   sleep_end: str
   jpg_quality: int(1,100)
+  album_url: password
+  album_sync_minutes: int(5,1440)
 ports:
   8099/tcp: 8099
 ports_description:
