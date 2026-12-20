@@ -1,4 +1,2 @@
-# Závislosti len pre testy. reportlab generuje PDF harmonogramy, na ktorých
-# sa overuje parser – bez neho sa tie testy ticho preskočia.
+# tests/requirements.txt: test dependencies
 -r ../snapframe/requirements.txt
-reportlab==5.0.1
