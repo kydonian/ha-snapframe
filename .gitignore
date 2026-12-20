@@ -27,3 +27,6 @@ Thumbs.db
 # project settings (attribution: no Co-Authored-By trailer) are versioned
 .claude/*
 !.claude/settings.json
+
+# The add-on's scripts live in a bin/ folder, which some global gitignores exclude
+!snapframe/rootfs/usr/bin/
