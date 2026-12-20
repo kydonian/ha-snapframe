@@ -14,8 +14,11 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
 - Set `access_token` (password option, at least 16 characters, e.g. `openssl rand -hex 24`). The
   add-on refuses to start without it.
 - On the iPad, open `http://<ha>:8099/?token=<access_token>` once in Safari. It sets a cookie and
-  redirects to `/`, so the token is not left in the address bar. Add to Home Screen for full screen.
-  Tap the screen for the menu: album, shuffle, upload.
+  redirects to `/`, so the token is not left in the address bar. Then Share → Add to Home Screen and
+  launch from the icon: full screen, nothing at the top. Tap the screen for the menu (at the bottom):
+  album, shuffle, upload. iOS may not share Safari's cookie with a Home Screen app, so the manifest
+  served to a signed-in browser has a `start_url` of `/?token=…`: the token is stored on that device only,
+  and each launch signs the app in. The manifest and icons are readable without the token; they hold no secret.
 - Photos live in the HA media folder under `snapframe/`; each subfolder is an album. Upload takes
   JPEG, PNG and HEIC (30 MB each) and stores a JPEG with only its date kept. A HEIC copied into the folder is
   converted to a JPEG next to it every 10 minutes; the original stays.

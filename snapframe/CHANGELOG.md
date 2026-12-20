@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.1.0]
+
+- Full-screen Home Screen app: manifest (`display: fullscreen`), Apple meta tags, icons, safe-area layout, no bounce or zoom.
+- Nothing is drawn at the top of the frame: the menu opens at the bottom.
+- `/manifest.webmanifest` and the icons are readable without the token; the manifest's `start_url` carries the token only for a signed-in client.
+
 ## [4.0.0]
 
 Forked from emo546/ha-snapframe 3.1.3 and rewritten as a small, token-protected add-on.

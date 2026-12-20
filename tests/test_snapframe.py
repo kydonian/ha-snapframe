@@ -93,6 +93,40 @@ class TestAccess(Base):
             snapframe.create_app("short", self.photos, self.photos)
 
 
+class TestHomeScreenApp(Base):
+    def test_manifest_and_icons_are_open_but_reveal_no_token(self):
+        r = self.c.get("/manifest.webmanifest")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["start_url"], "/")
+        self.assertNotIn(TOKEN, r.get_data(as_text=True))
+        for size in (180, 192, 512):
+            icon = self.c.get("/icon-{}.png".format(size))
+            self.assertEqual(icon.status_code, 200)
+            self.assertEqual(Image.open(io.BytesIO(icon.data)).size, (size, size))
+        self.assertEqual(self.c.get("/icon-999.png").status_code, 404)
+
+    def test_manifest_for_a_signed_in_client_launches_signed_in(self):
+        self.c.get("/?token=" + TOKEN)  # the cookie
+        m = self.c.get("/manifest.webmanifest").get_json()
+        self.assertEqual(m["start_url"], "/?token=" + TOKEN)
+        self.assertEqual(m["display"], "fullscreen")
+        self.assertIn("standalone", m["display_override"])
+        # a fresh client (the Home Screen app) launching from that start_url gets in
+        app_client = self.c.application.test_client()
+        self.assertEqual(app_client.get(m["start_url"]).status_code, 302)
+        self.assertEqual(app_client.get("/photos").status_code, 200)
+
+    def test_page_is_a_full_screen_app_with_nothing_at_the_top(self):
+        html = (ADDON / "rootfs/usr/share/snapframe/index.html").read_text()
+        for needle in ["apple-mobile-web-app-capable", "mobile-web-app-capable", "black-translucent",
+                       "viewport-fit=cover", 'rel="manifest"', 'crossorigin="use-credentials"',
+                       "apple-touch-icon"]:
+            self.assertIn(needle, html)
+        css = (ADDON / "rootfs/usr/share/snapframe/static/app.css").read_text()
+        self.assertNotRegex(re.search(r"#menu \{[^}]*\}", css).group(0), r"top:")
+        self.assertNotRegex(re.search(r"#date \{[^}]*\}", css).group(0), r"top:")
+
+
 class TestPhotos(Base):
     def test_listing_skips_hidden_symlinks_and_other_files(self):
         r = self.c.get("/photos", headers=AUTH).get_json()["photos"]

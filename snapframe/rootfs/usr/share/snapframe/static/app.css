@@ -1,13 +1,19 @@
 /* app.css: full-screen slideshow, date overlay, tap-to-open menu, night screen */
 html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden;
+  position: fixed; width: 100%; overscroll-behavior: none; touch-action: manipulation;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   font-family: -apple-system, Helvetica, Arial, sans-serif; }
 #stage, .layer { position: fixed; top: 0; left: 0; right: 0; bottom: 0; }
 .layer { background: center center / contain no-repeat #000; opacity: 0;
   -webkit-transition: opacity 1.2s; transition: opacity 1.2s; }
 .layer.on { opacity: 1; }
-#date { position: fixed; left: 24px; bottom: 20px; font-size: 22px; text-shadow: 0 1px 4px #000; opacity: .85; }
+#date { position: fixed; left: calc(24px + env(safe-area-inset-left, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px)); font-size: 22px; text-shadow: 0 1px 4px #000; opacity: .85; }
 #message { position: fixed; top: 40%; left: 10%; right: 10%; text-align: center; font-size: 22px; display: none; }
-#menu { position: fixed; top: 0; left: 0; right: 0; padding: 14px; background: rgba(0,0,0,.8); display: none; }
+/* The menu opens at the bottom: nothing is ever shown at the top of the frame. */
+#menu { position: fixed; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,.8); display: none;
+  padding: 14px calc(14px + env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px))
+    calc(14px + env(safe-area-inset-left, 0px)); }
 #menu select, #menu .btn, #menu label { font-size: 18px; margin-right: 14px; }
 #menu .btn { display: inline-block; padding: 6px 14px; border: 1px solid #888; border-radius: 6px;
   background: none; color: #fff; }

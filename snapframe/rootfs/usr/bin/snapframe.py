@@ -3,6 +3,7 @@
 
 import hashlib
 import hmac
+import io
 import logging
 import os
 import re
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pillow_heif
 from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 pillow_heif.register_heif_opener()
 # Larger images are rejected with an error instead of exhausting the add-on's memory.
@@ -34,6 +35,9 @@ SIZES = (512, 1024, 1600, 2048)
 ALBUM_RE = re.compile(r"^[^\W_][\w\- ().]{0,63}$")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
           "September", "October", "November", "December")
+# Routes that carry no photo data and no secret, so Safari can fetch them without the cookie:
+# the health probe, the web app icon, and the manifest (which only reveals the token to a signed-in client).
+OPEN_ENDPOINTS = ("health", "icon", "manifest")
 COOKIE = "snapframe"
 ASSET_DIR = Path(os.environ.get("SNAPFRAME_ASSET_DIR", "/usr/share/snapframe"))
 
@@ -41,6 +45,22 @@ ASSET_DIR = Path(os.environ.get("SNAPFRAME_ASSET_DIR", "/usr/share/snapframe"))
 def cookie_value(token: str) -> str:
     """The cookie carries a digest of the token, not the token itself."""
     return hmac.new(token.encode(), b"snapframe-cookie", hashlib.sha256).hexdigest()
+
+
+def make_icon(size: int) -> bytes:
+    """The Home Screen icon: a white photo frame with a sun and hills on dark blue."""
+    img = Image.new("RGB", (size, size), "#16233a")
+    d = ImageDraw.Draw(img)
+    m = size * 0.16
+    d.rectangle([m, m, size - m, size - m], fill="#f2efe6")
+    m2 = size * 0.24
+    d.rectangle([m2, m2, size - m2, size - m2], fill="#7fb3e0")
+    d.ellipse([size * 0.56, size * 0.3, size * 0.7, size * 0.44], fill="#f7d76a")
+    d.polygon([(m2, size - m2), (size * 0.42, size * 0.5), (size * 0.62, size - m2)], fill="#3f7d4e")
+    d.polygon([(size * 0.45, size - m2), (size * 0.66, size * 0.56), (size - m2, size - m2)], fill="#2d5f3b")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
 
 
 def exif_date(img):
@@ -105,7 +125,7 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
 
     @app.before_request
     def check_access():
-        if request.endpoint == "health":
+        if request.endpoint in OPEN_ENDPOINTS:
             return None
         if request.endpoint == "index" and request.method == "GET":
             supplied = request.args.get("token", "")
@@ -160,6 +180,25 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
     @app.route("/health")
     def health():
         return jsonify({"ok": True})
+
+    @app.route("/icon-<int:size>.png")
+    def icon(size):
+        if size not in (180, 192, 512):
+            return Response("not found", 404)
+        return Response(make_icon(size), mimetype="image/png", headers={"Cache-Control": "max-age=86400"})
+
+    @app.route("/manifest.webmanifest")
+    def manifest():
+        """A signed-in client gets a start_url that carries the token: a Home Screen app may not share
+        Safari's cookie, so its first launch signs itself in with the token. Anyone else gets a plain "/"."""
+        start = "/?token=" + token if authorised() else "/"
+        icons = [{"src": "/icon-{0}.png".format(n), "sizes": "{0}x{0}".format(n), "type": "image/png"}
+                 for n in (180, 192, 512)]
+        body = {"name": "SnapFrame", "short_name": "SnapFrame", "start_url": start, "scope": "/",
+                "display": "fullscreen", "display_override": ["fullscreen", "standalone"],
+                "orientation": "any", "background_color": "#000000", "theme_color": "#000000",
+                "icons": icons}
+        return jsonify(body), 200, {"Content-Type": "application/manifest+json", "Cache-Control": "no-store"}
 
     @app.route("/")
     def index():

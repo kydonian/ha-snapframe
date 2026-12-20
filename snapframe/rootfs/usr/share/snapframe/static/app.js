@@ -14,7 +14,7 @@
     var x = new XMLHttpRequest();
     x.open("GET", url);
     x.onload = function () {
-      if (x.status === 401) { return say("Not signed in. Open the one-time link with ?token=… once."); }
+      if (x.status === 401) { return say("Not signed in. Open the one-time link (/?token=…) once."); }
       if (x.status !== 200) { return cb(null); }
       try { cb(JSON.parse(x.responseText)); } catch (e) { cb(null); }
     };
@@ -121,6 +121,14 @@
     }
     next();
   }
+
+  // No bounce, pinch or double-tap zoom: the page is a fixed frame. Only the menu may take touches.
+  document.addEventListener("touchmove", function (e) {
+    if (!$("menu").contains(e.target)) { e.preventDefault(); }
+  }, { passive: false });
+  ["gesturestart", "gesturechange", "gestureend"].forEach(function (n) {
+    document.addEventListener(n, function (e) { e.preventDefault(); });
+  });
 
   document.addEventListener("click", function (e) {
     if (!$("menu").contains(e.target)) { openMenu(); }
