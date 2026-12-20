@@ -1,5 +1,9 @@
 # Changelog
 
+## [4.2.0]
+
+- The first tap asks for full screen (Fullscreen API, WebKit-prefixed fallback) where the browser has it; it is asked again after the app returns to the foreground or leaves full screen. Without the API, or if refused, the tap opens the menu as before.
+
 ## [4.1.1]
 
 - The menu is back at the top of the screen, below the safe area.

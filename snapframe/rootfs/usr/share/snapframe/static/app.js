@@ -130,8 +130,33 @@
     document.addEventListener(n, function (e) { e.preventDefault(); });
   });
 
+  // Full screen: the first tap after launch, after returning to the foreground, or after leaving full
+  // screen asks the browser for it (it needs a tap) and only does that; if there is no Fullscreen API
+  // or the browser refuses, the tap opens the menu as usual. Every other tap opens the menu.
+  var fsArmed = true;
+  function fsActive() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+  function fsRequest(done) {
+    try {
+      var el = document.documentElement, fn = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (!fn || document.fullscreenEnabled === false || document.webkitFullscreenEnabled === false) { return false; }
+      var r = fn.call(el);
+      if (r && r.then) { r.then(function () { done(true); }, function () { done(false); }); }
+      else { setTimeout(function () { done(fsActive()); }, 400); }
+      return true;
+    } catch (err) { return false; }
+  }
+  function fsRearm() { if (!fsActive()) { fsArmed = true; } }
+  document.addEventListener("fullscreenchange", fsRearm);
+  document.addEventListener("webkitfullscreenchange", fsRearm);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { fsRearm(); } });
+
   document.addEventListener("click", function (e) {
-    if (!$("menu").contains(e.target)) { openMenu(); }
+    if ($("menu").contains(e.target)) { return; }
+    if (fsArmed && !fsActive()) {
+      fsArmed = false;
+      if (fsRequest(function (ok) { if (!ok) { openMenu(); } })) { return; }
+    }
+    openMenu();
   });
   $("close").addEventListener("click", closeMenu);
   $("album").addEventListener("change", function () { store("album", $("album").value); loadPhotos(); });

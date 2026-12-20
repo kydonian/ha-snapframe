@@ -25,6 +25,24 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
 - Options: [`config.yaml`](snapframe/config.yaml). `sleep_start`/`sleep_end` (`HH:MM`) blank the
   screen by the iPad's clock.
 
+## iPad limits
+
+Sources: [MDN browser-compat-data for `Element.requestFullscreen`](https://github.com/mdn/browser-compat-data/blob/main/api/Element.json),
+[MDN, Fullscreen API](https://developer.mozilla.org/docs/Web/API/Fullscreen_API) and Apple's archived
+[Supported Meta Tags](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/SafariHTMLRef/Articles/MetaTags.html) (2014).
+
+- **Fullscreen API:** needs a tap (transient user activation). On Safari for iOS it works from 16.4
+  (WebKit-prefixed from 12), on iPad only, not iPhone; Safari draws an overlay button that a page cannot
+  turn off, and swiping down leaves full screen. The first tap therefore asks for full screen and only
+  does that; a refused or missing API opens the menu instead. It asks again after the app returns to the
+  foreground or leaves full screen. Whether Safari honours it inside a Home Screen app is not stated in
+  these sources and is untested here.
+- **Status bar:** `apple-mobile-web-app-status-bar-style` is `default` (normal bar), `black` (black bar) or
+  `black-translucent` (black translucent bar, page drawn under it); with the first two the page starts
+  below the bar. The page uses `black-translucent`, a black background and `viewport-fit=cover`, so the
+  photo reaches the top and nothing but the system's own bar covers it. No documented page setting hides
+  the status row (time, date, VPN, Wi-Fi, battery), its scrim or the rounded display corners.
+
 ## What it can do
 
 - **Privileges:** the `media` folder, read-write, and port 8099/tcp. No `full_access`, privileged
