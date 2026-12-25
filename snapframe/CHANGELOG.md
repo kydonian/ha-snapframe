@@ -1,5 +1,9 @@
 # Changelog
 
+## [4.4.2]
+
+- Runs without Home Assistant: `HOST` and `PORT` settings, and the settings in one place (`settings()` in `snapframe.py`; README, "Standalone"). The add-on is unchanged.
+
 ## [4.4.1]
 
 - Memory: the Yellow's kernel killed the add-on (OOM) while it decoded a 5712 px HEIC (about 300 MB). The album source now takes the album's 2048 px JPEG version of a photo instead of the HEIC original (about 0.3 MB against 3 MB each on disk); the page decodes a JPEG at reduced size; a HEIC or PNG over 16 MP is refused; one decode at a time, a short queue behind it, then 503; downloads stream to disk; the album's listing is read a page at a time; the picture cache is filled after each sync and start-up, newest first, and pruned.

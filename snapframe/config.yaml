@@ -1,5 +1,5 @@
 name: "SnapFrame"
-version: "4.4.1"
+version: "4.4.2"
 slug: "snapframe"
 description: "Photo frame for an old iPad or tablet: slideshow and tap controls, HEIC shown as is, optional iCloud Shared Album source. Token-protected."
 url: "https://github.com/kydonian/ha-snapframe"

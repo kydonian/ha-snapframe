@@ -358,33 +358,44 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
     return app
 
 
+def settings(env) -> dict:
+    """The server's settings from environment variables, which both ways of running it set: the add-on's run.sh from its
+    options, and a plain service (README, "Standalone"). Needed: ACCESS_TOKEN (16+ characters), PHOTO_DIR (the library),
+    CACHE_DIR (the resized pictures) and DATA_DIR (the sync's state and the last-seen time). Optional: ALBUM_URL (the
+    public link of a Shared Album; empty is off), ALBUM_SYNC_MINUTES (30), SLIDESHOW_SECONDS (30), SLEEP_START and
+    SLEEP_END (HH:MM, empty is off), HOST (0.0.0.0) and PORT (8099)."""
+    return {
+        "token": env["ACCESS_TOKEN"], "photos": Path(env["PHOTO_DIR"]), "cache": Path(env["CACHE_DIR"]),
+        "data": Path(env["DATA_DIR"]), "link": env.get("ALBUM_URL", "").strip(),
+        "minutes": int(env.get("ALBUM_SYNC_MINUTES") or 30), "seconds": int(env.get("SLIDESHOW_SECONDS") or 30),
+        "sleep_start": env.get("SLEEP_START", ""), "sleep_end": env.get("SLEEP_END", ""),
+        "host": env.get("HOST") or "0.0.0.0", "port": int(env.get("PORT") or 8099),
+    }
+
+
 def main():
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s [%(levelname)s] %(message)s")
     from waitress import serve
-    photo_dir = Path(os.environ["PHOTO_DIR"])
+    cfg = settings(os.environ)
     sync = None
-    link = os.environ.get("ALBUM_URL", "").strip()
-    if link:
+    if cfg["link"]:
         try:
-            sync = AlbumSync(link, photo_dir, SYNC_FOLDER, Path(os.environ["DATA_DIR"]) / "albumsync.json")
+            sync = AlbumSync(cfg["link"], cfg["photos"], SYNC_FOLDER, cfg["data"] / "albumsync.json")
         except ValueError as e:
             log.error("album source off: %s", e)
-    app = create_app(os.environ["ACCESS_TOKEN"], photo_dir, os.environ["CACHE_DIR"],
-                     int(os.environ.get("SLIDESHOW_SECONDS", "30")),
-                     os.environ.get("SLEEP_START", ""), os.environ.get("SLEEP_END", ""),
-                     sync=sync, last_seen_path=Path(os.environ["DATA_DIR"]) / "last_seen")
+    app = create_app(cfg["token"], cfg["photos"], cfg["cache"], cfg["seconds"], cfg["sleep_start"], cfg["sleep_end"],
+                     sync=sync, last_seen_path=cfg["data"] / "last_seen")
     if sync:
         sync.after_run = app.prerender
-        log.info("album source on, every %s min", os.environ.get("ALBUM_SYNC_MINUTES", "30"))
-        threading.Thread(target=sync.run_forever, args=(int(os.environ.get("ALBUM_SYNC_MINUTES", "30")),),
-                         daemon=True).start()
+        log.info("album source on, every %s min", cfg["minutes"])
+        threading.Thread(target=sync.run_forever, args=(cfg["minutes"],), daemon=True).start()
     else:
         log.info("album source off (no album_url)")
     # the cache is brought up to date shortly after start, in the background, and again after every sync
     threading.Thread(target=lambda: (time.sleep(20), app.prerender()), daemon=True).start()
-    log.info("serving %s on :8099", photo_dir)
-    serve(app, host="0.0.0.0", port=8099, threads=SERVER_THREADS, max_request_body_size=1024 * 1024)
+    log.info("serving %s on %s:%s", cfg["photos"], cfg["host"], cfg["port"])
+    serve(app, host=cfg["host"], port=cfg["port"], threads=SERVER_THREADS, max_request_body_size=1024 * 1024)
 
 
 if __name__ == "__main__":

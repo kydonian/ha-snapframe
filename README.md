@@ -25,6 +25,12 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
 - Options: [`config.yaml`](snapframe/config.yaml). `sleep_start`/`sleep_end` (`HH:MM`) blank the
   screen by the iPad's clock.
 
+## Standalone
+
+Without Home Assistant, run `python3 snapframe/rootfs/usr/bin/snapframe.py` (dependencies: `snapframe/requirements.txt`) with the
+environment variables that `settings()` in that file lists, and `SNAPFRAME_ASSET_DIR` pointing at `snapframe/rootfs/usr/share/snapframe`.
+The add-on's `run.sh` does the same from its options.
+
 ## Controls
 
 Tap (not swipe) on the slideshow; the zone sizes are constants at the top of `static/app.js`.

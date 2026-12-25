@@ -278,6 +278,27 @@ class TestMemory(Base):
         self.assertFalse((cache / ("0" * 64 + ".jpg")).exists())
 
 
+class TestSettings(unittest.TestCase):
+    NEEDED = {"ACCESS_TOKEN": "t" * 16, "PHOTO_DIR": "/p", "CACHE_DIR": "/c", "DATA_DIR": "/d"}
+
+    def test_defaults(self):
+        c = snapframe.settings(self.NEEDED)
+        self.assertEqual((c["host"], c["port"], c["minutes"], c["seconds"], c["link"]), ("0.0.0.0", 8099, 30, 30, ""))
+        self.assertEqual((c["photos"], c["cache"], c["data"]), (Path("/p"), Path("/c"), Path("/d")))
+
+    def test_every_setting_can_be_given_and_empty_means_the_default(self):
+        c = snapframe.settings(dict(self.NEEDED, ALBUM_URL=" https://x/ ", ALBUM_SYNC_MINUTES="10", SLIDESHOW_SECONDS="5",
+                                    SLEEP_START="23:00", SLEEP_END="07:00", HOST="127.0.0.1", PORT="9000"))
+        self.assertEqual((c["link"], c["minutes"], c["seconds"], c["host"], c["port"]), ("https://x/", 10, 5, "127.0.0.1", 9000))
+        c = snapframe.settings(dict(self.NEEDED, ALBUM_SYNC_MINUTES="", HOST="", PORT=""))
+        self.assertEqual((c["minutes"], c["host"], c["port"]), (30, "0.0.0.0", 8099))
+
+    def test_the_four_paths_and_the_token_are_needed(self):
+        for key in self.NEEDED:
+            with self.assertRaises(KeyError):
+                snapframe.settings({k: v for k, v in self.NEEDED.items() if k != key})
+
+
 class TestPageControls(unittest.TestCase):
     def test_the_page_has_the_menu_choice_and_the_pause_mark(self):
         html = (ADDON / "rootfs/usr/share/snapframe/index.html").read_text()
