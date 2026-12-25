@@ -127,6 +127,17 @@ def store_verbatim(stream, folder: Path, stem: str, ext: str) -> Path:
     return dest
 
 
+def build_id() -> str:
+    """A short digest of the page's own files: a running page that sees it change reloads itself."""
+    h = hashlib.sha256()
+    for rel in ("index.html", "static/app.js", "static/app.css"):
+        try:
+            h.update((ASSET_DIR / rel).read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
 def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_start="",
                sleep_end="", jpg_quality=90, sync=None, last_seen_path=None) -> Flask:
     if len(token) < 16:
@@ -261,7 +272,7 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
     @app.route("/config")
     def config():
         return jsonify({"slideshow_seconds": slideshow_seconds, "sleep_start": sleep_start,
-                        "sleep_end": sleep_end})
+                        "sleep_end": sleep_end, "build": build_id()})
 
     @app.route("/albums")
     def albums():

@@ -1,7 +1,8 @@
 // app.js: slideshow, album picker, upload and night mode. Plain ES5 for old iPad Safari.
 (function () {
   var cfg = { slideshow_seconds: 30, sleep_start: "", sleep_end: "" };
-  var photos = [], idx = 0, timer = null, front = 0, loadId = 0;
+  var photos = [], idx = 0, timer = null, front = 0, loadId = 0, current = "";
+  var REFRESH_MS = 5 * 60 * 1000;
   var layers = [document.getElementById("layer-a"), document.getElementById("layer-b")];
   var $ = function (id) { return document.getElementById(id); };
   var menuTimer = null;
@@ -41,6 +42,7 @@
   }
 
   function show(rel) {
+    current = rel;
     var id = ++loadId, url = "photo/" + enc(rel) + "?w=" + (window.devicePixelRatio > 1 ? 2048 : 1600);
     var img = new Image();
     img.onload = function () {
@@ -77,6 +79,41 @@
       photos = $("shuffle").checked ? shuffle(r.photos.slice()) : r.photos.slice().reverse();
       idx = -1;
       if (!photos.length) { say("No photos yet. Tap the screen, then Upload."); return; }
+      advance();
+    });
+  }
+  // Pick up photos added or removed since the list was loaded, without a restart, a flash or a change of the photo on
+  // screen: the list is swapped underneath. A removed current photo moves on to the next. The page's own code is
+  // checked too: a new build (the add-on was updated) reloads the page.
+  function refreshPhotos() {
+    getJSON("config", function (c) {
+      if (c && c.build && cfg.build && c.build !== cfg.build) { window.location.reload(); }
+    });
+    var album = $("album").value;
+    getJSON("photos" + (album ? "?album=" + encodeURIComponent(album) : ""), function (r) {
+      if (!r || !r.photos) { return; }
+      if (!photos.length) { loadPhotos(); return; }
+      var fresh = r.photos, i, pos;
+      if ($("shuffle").checked) {
+        var have = {}, kept = [], later = [];
+        for (i = 0; i < fresh.length; i++) { have[fresh[i]] = true; }
+        for (i = 0; i < photos.length; i++) { if (have[photos[i]]) { kept.push(photos[i]); } }
+        var known = {};
+        for (i = 0; i < kept.length; i++) { known[kept[i]] = true; }
+        for (i = 0; i < fresh.length; i++) { if (!known[fresh[i]]) { later.push(fresh[i]); } }
+        var at = Math.max(0, kept.indexOf(current) + 1);
+        for (i = 0; i < later.length; i++) {
+          pos = at + Math.floor(Math.random() * (kept.length - at + 1));
+          kept.splice(pos, 0, later[i]);
+        }
+        photos = kept;
+      } else {
+        photos = fresh.slice().reverse();
+      }
+      var where = photos.indexOf(current);
+      if (where >= 0) { idx = where; return; }
+      if (!photos.length) { photos = []; say("No photos yet. Tap the screen, then Upload."); return; }
+      idx = -1;
       advance();
     });
   }
@@ -148,7 +185,7 @@
   function fsRearm() { if (!fsActive()) { fsArmed = true; } }
   document.addEventListener("fullscreenchange", fsRearm);
   document.addEventListener("webkitfullscreenchange", fsRearm);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) { fsRearm(); } });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { fsRearm(); refreshPhotos(); } });
 
   document.addEventListener("click", function (e) {
     if ($("menu").contains(e.target)) { return; }
@@ -171,6 +208,6 @@
     loadAlbums(loadPhotos);
     timer = setInterval(tick, Math.max(3, cfg.slideshow_seconds) * 1000);
     setInterval(checkSleep, 30000);
-    setInterval(loadPhotos, 6 * 3600 * 1000);
+    setInterval(refreshPhotos, REFRESH_MS);
   });
 })();

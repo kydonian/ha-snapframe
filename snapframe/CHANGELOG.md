@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.3.2]
+
+- The page re-reads the photo list every 5 minutes (was 6 hours) and whenever it comes back to the foreground, so photos added or removed meanwhile (the album sync) show up without restarting the app. The photo on screen stays; a removed one moves on to the next; shuffle order is kept.
+- `/config` carries a `build` of the page's own files: a running page that sees it change reloads itself, so a later add-on update reaches an app that is left running. (Pages from before 4.3.2 do not check it: quit and reopen the app once.)
+
 ## [4.3.1]
 
 - The album link of albums made on iOS 27 (`https://photos.icloud.com/shared/album/<id>`) works: it is read through Apple's CloudKit public album API, which the older `www.icloud.com/sharedalbum/#<id>` form's web stream does not serve. Both forms are accepted; the original (HEIC included) is downloaded, never converted.

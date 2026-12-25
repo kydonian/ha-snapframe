@@ -232,6 +232,29 @@ class TestHeicIsShownAsItIs(Base):
         self.assertFalse((self.photos / "h.jpg").exists())
 
 
+class TestPageBuild(Base):
+    def test_config_carries_a_build_that_changes_with_the_pages_code(self):
+        build = self.c.get("/config", headers=AUTH).get_json()["build"]
+        self.assertRegex(build, r"^[0-9a-f]{12}$")
+        self.assertEqual(self.c.get("/config", headers=AUTH).get_json()["build"], build)
+        old = snapframe.ASSET_DIR
+        with tempfile.TemporaryDirectory() as d:
+            for rel in ("index.html", "static/app.js", "static/app.css"):
+                (Path(d) / rel).parent.mkdir(exist_ok=True)
+                (Path(d) / rel).write_text("x")
+            snapframe.ASSET_DIR = Path(d)
+            try:
+                first = snapframe.build_id()
+                (Path(d) / "static/app.js").write_text("y")
+                self.assertNotEqual(snapframe.build_id(), first)
+            finally:
+                snapframe.ASSET_DIR = old
+
+    def test_static_files_are_revalidated_on_every_load(self):
+        for url in ("/static/app.js", "/"):
+            self.assertIn("no-cache", self.c.get(url, headers=AUTH).headers["Cache-Control"], url)
+
+
 class TestStatus(Base):
     def test_status_has_no_last_seen_until_a_client_uses_the_frame(self):
         j = self.c.get("/status", headers=AUTH).get_json()
