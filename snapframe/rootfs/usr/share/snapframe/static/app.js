@@ -1,8 +1,18 @@
 // app.js: slideshow, album picker, upload and night mode. Plain ES5 for old iPad Safari.
 (function () {
+  // Tap zones (README, "Controls"). The top zone opens and closes the menu and wins over the thirds below it: the top
+  // TOP_ZONE of the screen's height, at least TOP_ZONE_MIN_PX. The rest is split into thirds: left = previous,
+  // middle = pause or resume, right = next.
+  var TOP_ZONE = 0.15, TOP_ZONE_MIN_PX = 90;
+  var LEFT_THIRD = 1 / 3, RIGHT_THIRD = 2 / 3;
+  // Seconds per photo the menu offers; the add-on's slideshow_seconds is the default, and is listed too if it is not one.
+  var SECONDS = [3, 5, 10, 15];
+  // How long the pause mark stays before it fades.
+  var PAUSE_MARK_MS = 700;
   var cfg = { slideshow_seconds: 30, sleep_start: "", sleep_end: "" };
   var photos = [], idx = 0, timer = null, front = 0, loadId = 0, current = "";
   var REFRESH_MS = 5 * 60 * 1000;
+  var paused = false, seconds = 30, markTimer = null;
   var layers = [document.getElementById("layer-a"), document.getElementById("layer-b")];
   var $ = function (id) { return document.getElementById(id); };
   var menuTimer = null;
@@ -63,8 +73,52 @@
     idx = (idx + 1) % photos.length;
     show(photos[idx]);
   }
+  function previous() {
+    if (!photos.length) { return; }
+    idx = idx <= 0 ? photos.length - 1 : idx - 1;
+    show(photos[idx]);
+  }
   function tick() {
-    if (!checkSleep()) { advance(); }
+    if (!paused && !checkSleep()) { advance(); }
+  }
+  function startTimer() {
+    clearInterval(timer);
+    timer = setInterval(tick, seconds * 1000);
+  }
+  // A tap that moves the slideshow: the next photo's time starts now.
+  function step(fn) { fn(); startTimer(); }
+  function mark(text) {
+    var m = $("pause");
+    m.textContent = text;
+    m.className = "show";
+    clearTimeout(markTimer);
+    markTimer = setTimeout(function () { m.className = ""; }, PAUSE_MARK_MS);
+  }
+  function togglePause() {
+    paused = !paused;
+    mark(paused ? "\u275A\u275A" : "\u25B6");
+    if (!paused) { startTimer(); }
+  }
+  // "top", "prev", "pause" or "next" for a tap at x, y on a screen w by h.
+  function zoneFor(x, y, w, h) {
+    if (y < Math.max(TOP_ZONE * h, TOP_ZONE_MIN_PX)) { return "top"; }
+    if (x < w * LEFT_THIRD) { return "prev"; }
+    return x >= w * RIGHT_THIRD ? "next" : "pause";
+  }
+  // The choices: the four, and the default if it is not one of them; the device's own pick if it is still one of those.
+  function buildSeconds() {
+    var sel = $("seconds"), def = Math.round(cfg.slideshow_seconds) || 30, list = SECONDS.slice(), i;
+    if (list.indexOf(def) < 0) { list.push(def); list.sort(function (a, b) { return a - b; }); }
+    sel.innerHTML = "";
+    for (i = 0; i < list.length; i++) {
+      var o = document.createElement("option");
+      o.value = String(list[i]);
+      o.textContent = list[i] + " s" + (list[i] === def && SECONDS.indexOf(def) < 0 ? " (default)" : "");
+      sel.appendChild(o);
+    }
+    var kept = parseInt(store("seconds"), 10);
+    seconds = list.indexOf(kept) >= 0 ? kept : def;
+    sel.value = String(seconds);
   }
   function shuffle(a) {
     for (var i = a.length - 1; i > 0; i--) {
@@ -78,7 +132,7 @@
       if (!r) { return; }
       photos = $("shuffle").checked ? shuffle(r.photos.slice()) : r.photos.slice().reverse();
       idx = -1;
-      if (!photos.length) { say("No photos yet. Tap the screen, then Upload."); return; }
+      if (!photos.length) { say("No photos yet. Tap the top of the screen, then Upload."); return; }
       advance();
     });
   }
@@ -112,7 +166,8 @@
       }
       var where = photos.indexOf(current);
       if (where >= 0) { idx = where; return; }
-      if (!photos.length) { photos = []; say("No photos yet. Tap the screen, then Upload."); return; }
+      if (!photos.length) { photos = []; say("No photos yet. Tap the top of the screen, then Upload."); return; }
+      if (paused) { idx = Math.min(idx, photos.length) - 1; return; }  // keep the picture; the next tap moves on
       idx = -1;
       advance();
     });
@@ -131,6 +186,7 @@
     });
   }
 
+  function menuOpen() { return $("menu").style.display === "block"; }
   function openMenu() {
     $("menu").style.display = "block";
     clearTimeout(menuTimer);
@@ -168,8 +224,8 @@
   });
 
   // Full screen: the first tap after launch, after returning to the foreground, or after leaving full
-  // screen asks the browser for it (it needs a tap) and only does that; if there is no Fullscreen API
-  // or the browser refuses, the tap opens the menu as usual. Every other tap opens the menu.
+  // screen asks the browser for it (it needs a tap), and also does its zone action. If there is no Fullscreen API
+  // or the browser refuses, nothing else changes: the tap is still a tap.
   var fsArmed = true;
   function fsActive() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
   function fsRequest(done) {
@@ -191,11 +247,19 @@
     if ($("menu").contains(e.target)) { return; }
     if (fsArmed && !fsActive()) {
       fsArmed = false;
-      if (fsRequest(function (ok) { if (!ok) { openMenu(); } })) { return; }
+      fsRequest(function () {});
     }
-    openMenu();
+    var zone = zoneFor(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
+    if (zone === "top") { if (menuOpen()) { closeMenu(); } else { openMenu(); } return; }
+    if (menuOpen()) { return; }  // with the menu open only the top and the menu itself answer: no stray taps
+    if (zone === "prev") { step(previous); } else if (zone === "next") { step(advance); } else { togglePause(); }
   });
   $("close").addEventListener("click", closeMenu);
+  $("seconds").addEventListener("change", function () {
+    seconds = parseInt($("seconds").value, 10) || seconds;
+    store("seconds", String(seconds));
+    startTimer();
+  });
   $("album").addEventListener("change", function () { store("album", $("album").value); loadPhotos(); });
   $("shuffle").addEventListener("change", function () { store("shuffle", this.checked ? "1" : "0"); loadPhotos(); });
   $("file").addEventListener("change", function () { if (this.files.length) { upload(this.files); } });
@@ -206,7 +270,8 @@
     cfg = c;
     checkSleep();
     loadAlbums(loadPhotos);
-    timer = setInterval(tick, Math.max(3, cfg.slideshow_seconds) * 1000);
+    buildSeconds();
+    startTimer();
     setInterval(checkSleep, 30000);
     setInterval(refreshPhotos, REFRESH_MS);
   });

@@ -10,6 +10,11 @@ html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: h
 #date { position: fixed; left: calc(24px + env(safe-area-inset-left, 0px));
   bottom: calc(20px + env(safe-area-inset-bottom, 0px)); font-size: 22px; text-shadow: 0 1px 4px #000; opacity: .85; }
 #message { position: fixed; top: 40%; left: 10%; right: 10%; text-align: center; font-size: 22px; display: none; }
+/* A brief pause/play mark in the middle: it appears at once and fades out; it never takes a tap. */
+#pause { position: fixed; top: 50%; left: 50%; -webkit-transform: translate(-50%, -50%); transform: translate(-50%, -50%);
+  font-size: 72px; text-shadow: 0 2px 8px #000; opacity: 0; pointer-events: none;
+  -webkit-transition: opacity .8s; transition: opacity .8s; }
+#pause.show { opacity: .75; -webkit-transition: none; transition: none; }
 /* The menu keeps its place at the top; the padding keeps it clear of the status bar's safe area. */
 #menu { position: fixed; top: 0; left: 0; right: 0; background: rgba(0,0,0,.8); display: none;
   padding: calc(14px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) 14px

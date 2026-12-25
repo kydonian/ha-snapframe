@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.4.0]
+
+- Tap zones on the slideshow: top of the screen opens and closes the menu, left third previous, middle third pause or resume, right third next. See the README, "Controls".
+- The menu has a "Per photo" choice of 3, 5, 10 or 15 seconds, remembered on the device. `slideshow_seconds` is the default until a device chooses.
+- The first tap after a launch still asks for full screen, and now also does its own action; a refused request no longer opens the menu.
+
 ## [4.3.2]
 
 - The page re-reads the photo list every 5 minutes (was 6 hours) and whenever it comes back to the foreground, so photos added or removed meanwhile (the album sync) show up without restarting the app. The photo on screen stays; a removed one moves on to the next; shuffle order is kept.

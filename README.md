@@ -15,8 +15,8 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
   add-on refuses to start without it.
 - On the iPad, open `http://<ha>:8099/?token=<access_token>` once in Safari. It sets a cookie and
   redirects to `/`, so the token is not left in the address bar. Then Share → Add to Home Screen and
-  launch from the icon: full screen, without Safari's bars. Tap the screen for the menu:
-  album, shuffle, upload. iOS may not share Safari's cookie with a Home Screen app, so the manifest
+  launch from the icon: full screen, without Safari's bars. Tap the top of the screen for the menu:
+  album, seconds per photo, shuffle, upload (the other taps are in Controls below). iOS may not share Safari's cookie with a Home Screen app, so the manifest
   served to a signed-in browser has a `start_url` of `/?token=…`: the token is stored on that device only,
   and each launch signs the app in. The manifest and icons are readable without the token; they hold no secret.
 - Photos live in the HA media folder under `snapframe/`; each subfolder is an album. Upload takes
@@ -25,6 +25,22 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
   them itself and the iPad is only ever sent a resized JPEG.
 - Options: [`config.yaml`](snapframe/config.yaml). `sleep_start`/`sleep_end` (`HH:MM`) blank the
   screen by the iPad's clock.
+
+## Controls
+
+Tap (not swipe) on the slideshow; the zone sizes are constants at the top of `static/app.js`.
+
+| Where | What |
+| --- | --- |
+| Top 15 % of the screen height (at least 90 px), any width | Opens the menu; tapping it again closes it. Wins over the three below. |
+| Left third | Previous photo |
+| Middle third | Pause or resume (a mark shows briefly and fades; pause survives the 5-minute list reload and lasts until tapped again) |
+| Right third | Next photo |
+
+Previous and next follow the current order (newest first, or shuffled), wrap around, and restart the photo's timer. With
+the menu open only the top zone and the menu answer. The first tap after a launch also asks for full screen and still
+does its own action. The menu's "Per photo" list (3, 5, 10, 15 seconds) is remembered on the device; until a device
+chooses, `slideshow_seconds` is its default and is listed as an extra entry when it is not one of the four.
 
 ## Album source: an iCloud Shared Album
 

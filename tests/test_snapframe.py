@@ -232,6 +232,14 @@ class TestHeicIsShownAsItIs(Base):
         self.assertFalse((self.photos / "h.jpg").exists())
 
 
+class TestPageControls(unittest.TestCase):
+    def test_the_page_has_the_menu_choice_and_the_pause_mark(self):
+        html = (ADDON / "rootfs/usr/share/snapframe/index.html").read_text()
+        self.assertIn('<select id="seconds">', html)
+        self.assertIn('id="pause"', html)
+        self.assertIn("#pause", (ADDON / "rootfs/usr/share/snapframe/static/app.css").read_text())
+
+
 class TestPageBuild(Base):
     def test_config_carries_a_build_that_changes_with_the_pages_code(self):
         build = self.c.get("/config", headers=AUTH).get_json()["build"]
