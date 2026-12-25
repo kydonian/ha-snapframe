@@ -3,7 +3,6 @@
 
 import io
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -101,7 +100,7 @@ class TestAccess(Base):
         code = (ADDON / "rootfs/usr/bin/snapframe.py").read_text()
         html = (ADDON / "rootfs/usr/share/snapframe/index.html").read_text()
         js = (ADDON / "rootfs/usr/share/snapframe/static/app.js").read_text()
-        for text in (code, html, js, (ADDON / "config.yaml").read_text()):
+        for text in (code, html, js):
             self.assertNotRegex(text, r"(?i)upload|jpg_quality|type=\"file\"")
 
     def test_short_token_refused_at_startup(self):
@@ -364,43 +363,17 @@ class TestStatus(Base):
         self.assertEqual(c.get("/status", headers=AUTH).get_json()["sync"], {"state": "holding", "held_removals": 12})
 
 
-class TestAddonConfig(unittest.TestCase):
-    def setUp(self):
-        self.config = (ADDON / "config.yaml").read_text()
-
-    def test_no_elevated_privileges(self):
-        for key in ["full_access", "privileged", "apparmor", "host_network", "devices", "hassio_api",
-                    "homeassistant_api", "auth_api", "docker_api", "host_pid", "SYS_ADMIN"]:
-            self.assertNotRegex(self.config, r"(?m)^\s*" + key + r"\b", key)
-
-    def test_token_is_a_password_option_and_not_preset(self):
-        self.assertRegex(self.config, r"(?m)^  access_token: password$")
-        self.assertRegex(self.config, r'(?m)^  access_token: ""$')
-
-    def test_every_option_has_a_schema_entry(self):
-        def keys(header):
-            block = re.search(r"(?m)^" + header + r":\n((?:  .*\n)+)", self.config).group(1)
-            return sorted(re.findall(r"(?m)^  (\w+):", block))
-        self.assertEqual(keys("options"), keys("schema"))
-
-    def test_run_script_refuses_a_missing_token(self):
-        run = (ADDON / "rootfs/usr/bin/run.sh").read_text()
-        self.assertIn("exit 1", run)
-        self.assertNotRegex(run, r"(?i)smb|cifs|mount")
-
+class TestServerCode(unittest.TestCase):
     def test_the_server_itself_has_no_outbound_network_code(self):
         # the only outbound code is albumsync.py's (tests/test_albumsync.py pins its hosts)
         code = (ADDON / "rootfs/usr/bin/snapframe.py").read_text()
         for word in ["urllib", "requests", "socket", "http.client", "subprocess", "nominatim"]:
             self.assertNotIn(word, code)
 
-    def test_album_link_is_a_password_option_off_by_default(self):
-        self.assertRegex(self.config, r"(?m)^  album_url: password$")
-        self.assertRegex(self.config, r'(?m)^  album_url: ""$')
-
-    def test_run_script_never_prints_the_album_link(self):
-        run = (ADDON / "rootfs/usr/bin/run.sh").read_text()
-        self.assertNotRegex(run, r"(echo|printf|bashio::log\.\w+)[^\n]*ALBUM_URL")
+    def test_it_is_not_packaged_as_a_home_assistant_add_on_any_more(self):
+        for name in ("config.yaml", "build.yaml", "Dockerfile", "rootfs/usr/bin/run.sh"):
+            self.assertFalse((ADDON / name).exists(), name)
+        self.assertFalse((ROOT / "repository.yaml").exists())
 
 
 if __name__ == "__main__":

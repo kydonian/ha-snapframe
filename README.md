@@ -1,35 +1,34 @@
 # SnapFrame
 
-Photo frame add-on for Home Assistant: an old iPad opens a web page that shows a slideshow of the
-photos in HA's media folder. Forked from [emo546/ha-snapframe](https://github.com/emo546/ha-snapframe)
-3.1.3 (MIT, see `LICENSE`) and cut down to what a house box should run.
-
-## Install
-
-Add `https://github.com/kydonian/ha-snapframe` in Settings → Add-ons → Add-on Store → ⋮ →
-Repositories. The Supervisor builds the image on the HA box; there is no registry image.
+Photo frame server: an old iPad opens a web page that shows a slideshow of the photos in a folder. Forked from
+[emo546/ha-snapframe](https://github.com/emo546/ha-snapframe) 3.1.3 (MIT, see `LICENSE`) and cut down to what a house box
+should run. It was a Home Assistant add-on until 4.4.2 (the packaging is gone; the Yellow was too small for it) and now runs
+standalone, as a service on a Mac in the house repo's `services/photo_frame/`.
 
 ## Use
 
-- Set `access_token` (password option, at least 16 characters, e.g. `openssl rand -hex 24`). The
-  add-on refuses to start without it.
-- On the iPad, open `http://<ha>:8099/?token=<access_token>` once in Safari. It sets a cookie and
+- Set `ACCESS_TOKEN` (at least 16 characters, e.g. `openssl rand -hex 24`). The server refuses to start without it.
+- On the iPad, open `http://<host>:8099/?token=<token>` once in Safari. It sets a cookie and
   redirects to `/`, so the token is not left in the address bar. Then Share → Add to Home Screen and
   launch from the icon: full screen, without Safari's bars. Tap the top of the screen for the menu:
   album, seconds per photo, shuffle (the other taps are in Controls below). iOS may not share Safari's cookie with a Home Screen app, so the manifest
   served to a signed-in browser has a `start_url` of `/?token=…`: the token is stored on that device only,
   and each launch signs the app in. The manifest and icons are readable without the token; they hold no secret.
-- Photos live in the HA media folder under `snapframe/`; each subfolder is an album. There is no upload: photos come
+- Photos live in `PHOTO_DIR`; each subfolder is an album. There is no upload: photos come
   from the album source below, or are copied into the folder by hand. JPEG, PNG and HEIC/HEIF files are listed and
-  shown as they are; the add-on decodes HEIC itself and the iPad is only ever sent a resized JPEG.
-- Options: [`config.yaml`](snapframe/config.yaml). `sleep_start`/`sleep_end` (`HH:MM`) blank the
+  shown as they are; the server decodes HEIC itself and the iPad is only ever sent a resized JPEG.
+- Settings: `settings()` in `snapframe.py`. `SLEEP_START`/`SLEEP_END` (`HH:MM`) blank the
   screen by the iPad's clock.
 
-## Standalone
+## Running it
 
-Without Home Assistant, run `python3 snapframe/rootfs/usr/bin/snapframe.py` (dependencies: `snapframe/requirements.txt`) with the
-environment variables that `settings()` in that file lists, and `SNAPFRAME_ASSET_DIR` pointing at `snapframe/rootfs/usr/share/snapframe`.
-The add-on's `run.sh` does the same from its options.
+```zsh
+# repo root: run the server; the settings are environment variables, listed in settings() in snapframe/rootfs/usr/bin/snapframe.py
+SNAPFRAME_ASSET_DIR=$PWD/snapframe/rootfs/usr/share/snapframe ACCESS_TOKEN=... PHOTO_DIR=... CACHE_DIR=... DATA_DIR=... \
+  python3 snapframe/rootfs/usr/bin/snapframe.py
+```
+
+Dependencies: `snapframe/requirements.txt`.
 
 ## Controls
 
@@ -49,9 +48,9 @@ chooses, `slideshow_seconds` is its default and is listed as an extra entry when
 
 ## Album source: an iCloud Shared Album
 
-Set `album_url` (password option) to the **public link** of a Shared Album and the add-on mirrors that album into
+Set `ALBUM_URL` to the **public link** of a Shared Album and the server mirrors that album into
 the library folder `Shared album/`, every `album_sync_minutes` (default 30). Leave it empty and the source is off; the
-add-on starts the same. Settings and checks: `albumsync.py` (module docstring), `tests/test_albumsync.py`.
+server starts the same. Settings and checks: `albumsync.py` (module docstring), `tests/test_albumsync.py`.
 
 One-time, in Photos: create the album and share it publicly, then copy the link. Two link forms work:
 
@@ -106,7 +105,7 @@ album (heart on = shown, heart off = gone):
 
 ## Memory
 
-The frame's host is small (a Home Assistant Yellow has 1.9 GB for everything), so memory is bounded in code
+The frame's host is small (it first ran on a Home Assistant Yellow, which has 1.9 GB for everything, and was killed there), so memory is bounded in code
 (`tests/test_snapframe.py`, `TestMemory`): a JPEG is decoded at reduced size (peak about 60 MB for the whole process),
 a HEIC or PNG over 16 MP is refused (a 24 MP HEIC took 300 to 440 MB), one picture is decoded at a time with at most
 two more waiting (then 503, so `/health` always answers), downloads go to disk in chunks, the album's listing is read a
@@ -145,9 +144,8 @@ Sources: [MDN browser-compat-data for `Element.requestFullscreen`](https://githu
 
 ## What it can do
 
-- **Privileges:** the `media` folder, read-write, and port 8099/tcp. No `full_access`, privileged
-  capabilities, host network, devices, or Supervisor/HA API access; AppArmor stays on.
-- **Outbound calls:** none, unless `album_url` is set; then only `albumsync.py`'s, to Apple's shared-album servers
+- **Privileges:** it needs only its own folders and port 8099, and runs as an unprivileged user.
+- **Outbound calls:** none, unless `ALBUM_URL` is set; then only `albumsync.py`'s, to Apple's shared-album servers
   (below). `snapframe.py` has no HTTP client, and `tests/test_snapframe.py` checks for one.
 - **Access:** every route except `/health` needs the token (`X-SnapFrame-Token` header, or the
   cookie from the one-time URL). POSTs also need an `X-Requested-With` header. Plain HTTP: anyone who

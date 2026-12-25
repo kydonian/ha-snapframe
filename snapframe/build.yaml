@@ -1,4 +1,0 @@
-# build.yaml: base images the Supervisor builds the add-on from, on the HA box itself.
-build_from:
-  aarch64: "ghcr.io/home-assistant/aarch64-base:3.20"
-  amd64: "ghcr.io/home-assistant/amd64-base:3.20"

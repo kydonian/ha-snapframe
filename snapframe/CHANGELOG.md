@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.0.0]
+
+- Not a Home Assistant add-on any more: `config.yaml`, `build.yaml`, the Dockerfile, `run.sh` and `repository.yaml` are gone, and so are the add-on CI jobs. The server is the same code, run standalone (README, "Running it"); settings are the environment variables of `settings()`.
+
 ## [4.4.2]
 
 - Runs without Home Assistant: `HOST` and `PORT` settings, and the settings in one place (`settings()` in `snapframe.py`; README, "Standalone"). The add-on is unchanged.
