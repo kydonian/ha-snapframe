@@ -27,7 +27,10 @@ from albumsync import AlbumSync, AlbumUnreachable, HOLD_RELEASE_SECONDS  # noqa:
 
 TOKEN = "B0z5qAGN1JIFd3y"
 LINK = "https://www.icloud.com/sharedalbum/#" + TOKEN
-SECRET_PARTS = (TOKEN,)
+# The newer link form, redacted: https://photos.icloud.com/shared/album/<id> (id 25 characters in the real album)
+CK_ID = "REDACTEDREDACTEDREDACTED1"
+CK_LINK = "https://photos.icloud.com/shared/album/" + CK_ID
+SECRET_PARTS = (TOKEN, CK_ID, "REDACTED-ACCESS-TOKEN")
 
 
 def jpeg(color="red"):
@@ -43,8 +46,14 @@ def heic():
     return buf.getvalue()
 
 
+HEIC = None
+
+
 def load(name):
     return json.loads((FIX / name).read_text())
+
+
+HEIC = heic()
 
 
 class Fake:
@@ -54,14 +63,20 @@ class Fake:
         self.stream = load("webstream.json")
         self.urls = load("webasseturls.json")
         self.blobs = {"chk-1-large": jpeg("red"), "chk-2-orig": heic()}
+        self.ck_resolve = load("cloudkit_resolve.json")
+        self.ck_query = load("cloudkit_query.json")
+        # download path -> bytes. The edited photo's own version is a HEIC, the other JPEG-only photo has a JPEG
+        self.ck_blobs = {"/B/AAA/photo.heic": HEIC, "/B/BBB/photo.heic": heic(), "/B/EEE/med/photo.jpg": jpeg("blue")}
         self.fail = None
         self.redirect_first = False
         self.posts, self.gets = [], []
 
-    def post_json(self, url, payload):
+    def post_json(self, url, payload, cloudkit=False):
         self.posts.append(url)
         if self.fail:
             raise AlbumUnreachable(self.fail)
+        if cloudkit:
+            return self.cloudkit(url, payload)
         if self.redirect_first and "p05-" in url:
             return 330, load("webstream_redirect.json")
         if url.endswith("webstream"):
@@ -70,10 +85,24 @@ class Fake:
         assert asked <= {p["photoGuid"] for p in self.stream["photos"]}, "asked for something not in the album"
         return 200, copy.deepcopy(self.urls)
 
+    def cloudkit(self, url, payload):
+        """Apple's CloudKit public album: resolve, then a query for the records."""
+        if url.startswith("https://ckdatabasews.icloud.com/") and url.split("?")[0].endswith("/public/records/resolve"):
+            assert payload == {"shortGUIDs": [{"value": CK_ID}]}
+            return 200, copy.deepcopy(self.ck_resolve)
+        assert re.match(r"^https://p187-ckdatabasews\.icloud\.com/.*/shared/records/query\?remapEnums=true&publicAccessAuthToken=REDACTED-ACCESS-TOKEN$", url), "not the partition host"
+        assert payload["zoneID"] == self.ck_resolve["results"][0]["zoneID"]
+        return 200, copy.deepcopy(self.ck_query)
+
     def get_bytes(self, url, limit):
         self.gets.append(url)
         if self.fail:
             raise AlbumUnreachable(self.fail)
+        if url.startswith("https://cvws-h2.icloud-content.com/"):
+            for marker, blob in self.ck_blobs.items():
+                if marker in url:
+                    return blob
+            raise AlbumUnreachable("404")
         for checksum, v in self.urls["items"].items():
             if url == "https://{}{}".format(v["url_location"], v["url_path"]):
                 if checksum not in self.blobs:
@@ -121,21 +150,138 @@ class Base(unittest.TestCase):
 
 
 class TestLink(unittest.TestCase):
-    def test_token_from_a_public_link_or_bare(self):
-        self.assertEqual(albumsync.parse_link(LINK), TOKEN)
-        self.assertEqual(albumsync.parse_link("  " + TOKEN + "\n"), TOKEN)
+    def test_both_link_forms_and_a_bare_id(self):
+        self.assertEqual(albumsync.parse_link(LINK), ("stream", TOKEN))
+        self.assertEqual(albumsync.parse_link("  " + TOKEN + "\n"), ("stream", TOKEN))
+        self.assertEqual(albumsync.parse_link(CK_LINK), ("cloudkit", CK_ID))
+        self.assertEqual(albumsync.parse_link(CK_LINK + "/\n"), ("cloudkit", CK_ID))
 
-    def test_a_bad_link_is_refused_without_echoing_it(self):
-        for bad in ["https://evil.example/x#a/b", "", "has space", "x" * 200, "../../etc"]:
+    def test_the_first_part_that_is_unsupported_is_named_and_the_link_is_not_echoed(self):
+        cases = [
+            ("http://photos.icloud.com/shared/album/" + CK_ID, "scheme"),
+            ("https://evil.example/shared/album/" + CK_ID, "host"),
+            ("https://photos.icloud.com.evil.example/shared/album/" + CK_ID, "host"),
+            ("https://user:pw@photos.icloud.com/shared/album/" + CK_ID, "user, password or port"),
+            ("https://photos.icloud.com:8443/shared/album/" + CK_ID, "user, password or port"),
+            ("https://photos.icloud.com/shared/photo/" + CK_ID, "path"),
+            ("https://photos.icloud.com/shared/album/" + CK_ID + "/extra", "path"),
+            ("https://photos.icloud.com/shared/album/short", "after /shared/album/"),
+            ("https://photos.icloud.com/shared/album/" + "x" * 41, "after /shared/album/"),
+            ("https://www.icloud.com/sharedalbum/#", "after #"),
+            ("https://www.icloud.com/sharedalbum/", "after #"),
+            ("", "not a link"),
+            ("has space", "not a link"),
+        ]
+        for bad, part in cases:
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError) as cm:
                     albumsync.parse_link(bad)
-                self.assertNotIn(bad or "zzz", str(cm.exception).replace("album link is not a shared album link", ""))
+                self.assertIn(part, str(cm.exception))
+                self.assertNotIn(CK_ID, str(cm.exception))
+                self.assertNotIn("evil", str(cm.exception))
 
     def test_first_server_comes_from_the_token(self):
         self.assertEqual(albumsync.base_url("A5abc12"), "https://p05-sharedstreams.icloud.com/A5abc12/sharedstreams/")
         self.assertEqual(albumsync.base_url("B0z5qAGN1JIFd3y"),
                          "https://p61-sharedstreams.icloud.com/B0z5qAGN1JIFd3y/sharedstreams/")
+
+
+class TestCloudKit(Base):
+    """The newer link: Apple's CloudKit album. Fixtures are shaped like one real response, with names redacted."""
+
+    def make(self, link=None):
+        return super().make(link or CK_LINK)
+
+    def test_first_run_takes_the_original_heic_and_an_edited_version_and_skips_video(self):
+        self.sync.run_once()
+        names = self.names()
+        self.assertEqual(len(names), 3)  # original heic, edited heic, the photo with only a JPEG version
+        self.assertTrue(all(n.startswith("ck-") and re.match(r"^ck-[0-9a-f]{32}\.(heic|jpg)$", n) for n in names), names)
+        gets = sorted(u.split(".com")[1].split("?")[0] for u in self.fake.gets)
+        self.assertEqual(gets, ["/B/AAA/photo.heic", "/B/BBB/photo.heic", "/B/EEE/med/photo.jpg"])  # never the thumb, never the movie
+        self.assertEqual(self.sync.status()["state"], "ok")
+        self.assertEqual(self.sync.status()["photos"], 3)
+
+    def test_heic_is_kept_as_it_is_and_is_the_original_not_the_2048_version(self):
+        self.sync.run_once()
+        stored = [p for p in self.folder.glob("*.heic")]
+        self.assertEqual(len(stored), 2)
+        self.assertIn(HEIC, [p.read_bytes() for p in stored])
+        self.assertFalse([u for u in self.fake.gets if "/med/" in u and "EEE" not in u])
+
+    def test_file_time_is_the_photos_date_in_seconds(self):
+        self.sync.run_once()
+        times = sorted(int(p.stat().st_mtime) for p in self.folder.iterdir())
+        self.assertEqual(times, [1715940000, 1717243800, 1717400000])
+
+    def test_a_second_run_fetches_nothing_and_a_changed_checksum_fetches_again(self):
+        self.sync.run_once()
+        n = len(self.fake.gets)
+        self.sync.run_once()
+        self.assertEqual(len(self.fake.gets), n)
+        self.fake.ck_query["records"][1]["fields"]["resOriginalRes"]["value"]["fileChecksum"] = "changed"
+        self.sync.run_once()
+        self.assertEqual(len(self.fake.gets), n + 1)
+
+    def test_a_photo_removed_from_the_album_is_removed(self):
+        self.sync.run_once()
+        self.fake.ck_query["records"] = [r for r in self.fake.ck_query["records"] if "EDITED" not in r["recordName"]]
+        # one of three photos is 33 %, over the 20 % limit: the guard holds it ...
+        self.sync.run_once()
+        self.assertEqual(len(self.names()), 3)
+        self.assertEqual(self.sync.status()["state"], "holding")
+        self.now += HOLD_RELEASE_SECONDS
+        self.sync.run_once()  # ... until the identical removal has stood for a day
+        self.assertEqual(len(self.names()), 2)
+
+    def test_an_album_that_is_not_public_or_not_found_keeps_the_last_state(self):
+        self.sync.run_once()
+        for change in ({"requireAppleLogin": True}, {"serverErrorCode": "NOT_FOUND"}, {"anonymousPublicAccess": {}}):
+            self.fake.ck_resolve = load("cloudkit_resolve.json")
+            self.fake.ck_resolve["results"][0].update(change)
+            self.sync.run_once()
+            self.assertEqual(self.sync.status()["state"], "unreachable")
+            self.assertEqual(len(self.names()), 3)
+
+    def test_a_partition_or_download_host_outside_apples_is_refused(self):
+        for host in ["https://evil.example.com", "https://p187-ckdatabasews.icloud.com.evil.example", "http://p187-ckdatabasews.icloud.com",
+                     "https://www.icloud.com", "https://p187-ckdatabasews.icloud.com:8443"]:
+            self.fake.ck_resolve = load("cloudkit_resolve.json")
+            self.fake.ck_resolve["results"][0]["anonymousPublicAccess"]["databasePartition"] = host
+            self.sync.run_once()
+            self.assertEqual(self.fake.gets, [])
+            self.assertEqual(self.sync.status()["state"], "unreachable", host)
+        self.fake.ck_resolve = load("cloudkit_resolve.json")
+        for rec in self.fake.ck_query["records"]:
+            for v in rec["fields"].values():
+                if isinstance(v.get("value"), dict) and "downloadURL" in v["value"]:
+                    v["value"]["downloadURL"] = v["value"]["downloadURL"].replace("cvws-h2.icloud-content.com", "evil.example.com")
+        self.sync.run_once()
+        self.assertEqual(self.fake.gets, [])
+        self.assertEqual(self.names(), [])
+
+    def test_an_unreachable_album_changes_nothing(self):
+        self.sync.run_once()
+        self.fake.fail = "timeout"
+        self.sync.run_once()
+        self.assertEqual(len(self.names()), 3)
+
+    def test_nothing_secret_reaches_the_log_status_or_state(self):
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        log = logging.getLogger("snapframe.albumsync")
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG)
+        try:
+            self.sync.run_once()
+            self.fake.fail = "boom"
+            self.sync.run_once()
+        finally:
+            log.removeHandler(handler)
+        blob = stream.getvalue() + json.dumps(self.sync.status()) + self.state.read_text()
+        for part in SECRET_PARTS:
+            self.assertNotIn(part, blob)
+        self.assertNotIn("icloud-content", blob)
 
 
 class TestSync(Base):
@@ -341,7 +487,7 @@ class TestSafety(Base):
     def test_it_only_talks_to_apple_albums_hosts(self):
         src = (ADDON / "rootfs/usr/bin/albumsync.py").read_text()
         hosts = {h for h in re.findall(r"https?://([A-Za-z0-9.\-]+)", src) if h != "p"}
-        self.assertEqual(hosts, {"www.icloud.com"})  # the Origin/Referer headers; the rest is built from Apple's names
+        self.assertEqual(hosts, {"www.icloud.com", "photos.icloud.com"})  # the Origin/Referer headers; the rest is built from Apple's names
 
     def test_a_redirect_to_another_host_is_followed_only_within_apple_stream_hosts(self):
         self.fake.redirect_first = True
@@ -417,19 +563,22 @@ class TestFetcher(unittest.TestCase):
         import threading
 
         class H(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                self.send_response(status)
+            def reply(self, code, data):
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(data)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.reply(status, body)
 
             def do_GET(self):
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"x" * 100)
+                self.reply(200, b"x" * 100)
 
             def log_message(self, *a):
                 pass
-        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)

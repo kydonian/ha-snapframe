@@ -32,14 +32,22 @@ Set `album_url` (password option) to the **public link** of a Shared Album and t
 the library folder `Shared album/`, every `album_sync_minutes` (default 30). Leave it empty and the source is off; the
 add-on starts the same. Settings and checks: `albumsync.py` (module docstring), `tests/test_albumsync.py`.
 
-One-time, in Photos: create the album, add people, and turn on **Public Website** for it (album details, Manage
-Sharing; only its creator can). Copy the link (`https://www.icloud.com/sharedalbum/#<token>`). People add photos
-by hand; removing a photo from the album removes it from the frame.
+One-time, in Photos: create the album and share it publicly, then copy the link. Two link forms work:
 
-- **How it reads:** the same two calls icloud.com's public album page makes (`webstream`, `webasseturls`), then
-  downloads. No Apple ID, no password, no cookie: nothing here can sign in to, or change, anyone's iCloud.
-- **Resolution:** the largest version Apple lists for each photo (the original if the stream offers it; Apple's pages
-  disagree on whether shared albums keep originals, so that depends on how the album was made).
+- `https://photos.icloud.com/shared/album/<id>`: albums made on iOS 27 or later (Manage Shared Album, Copy Album Link,
+  sharing set to anyone with the link). Read through Apple's CloudKit public album API.
+- `https://www.icloud.com/sharedalbum/#<id>`: older albums with Public Website turned on (only the creator can).
+  Read through the older web stream API. Not yet tried against a real album.
+
+People add photos by hand; removing a photo from the album removes it from the frame. A link that is not one of these
+is refused at start-up, and the log says which part (scheme, host, path or id), never the link.
+
+- **How it reads:** the calls the public album page makes (CloudKit `records/resolve`, then `records/query` on the
+  partition it names; or the older `webstream`, `webasseturls`), then downloads from `*.icloud-content.com`. Only
+  those hosts are ever contacted. No Apple ID, no password, no cookie: nothing here can sign in to, or change, anyone's iCloud.
+- **Resolution:** a photo's edited version if it has one, else its original (HEIC, JPEG or PNG), else the largest
+  JPEG version. A CloudKit album from iOS 27 serves the full-size originals (5712 px wide HEIC in the one real album
+  seen) next to 2048 px and 508 px versions. The older web stream lists several sizes and the largest is taken.
 - **HEIC:** kept as it is, never converted. Videos are skipped (the frame shows photos).
 - **Order:** by the date each photo was taken, which the sync gives the file.
 - **The link is a secret.** Anyone who has it can view the album, and Apple, not you, holds those photos

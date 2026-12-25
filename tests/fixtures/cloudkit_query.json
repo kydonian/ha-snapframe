@@ -1,0 +1,26 @@
+{"records": [
+ {"recordName": "ASSET-HEIC", "recordType": "CPLAsset", "recordChangeTag": "a1", "fields": {"masterRef": {"value": {"recordName": "MASTER-HEIC", "action": "NONE"}}, "assetDate": {"value": 1715940000000}, "duration": {"value": 0}}},
+ {"recordName": "MASTER-HEIC", "recordType": "CPLMaster", "recordChangeTag": "m1", "fields": {
+   "resOriginalRes": {"value": {"size": 3000000, "downloadURL": "https://cvws-h2.icloud-content.com/B/AAA/${f}?o=1", "fileChecksum": "ck-orig-heic"}},
+   "resOriginalFileType": {"value": "public.heic"}, "resOriginalWidth": {"value": 5712}, "resOriginalHeight": {"value": 4284},
+   "resJPEGMedRes": {"value": {"size": 300000, "downloadURL": "https://cvws-h2.icloud-content.com/B/AAA/med/${f}", "fileChecksum": "ck-med"}},
+   "resJPEGMedFileType": {"value": "public.jpeg"}, "resJPEGMedWidth": {"value": 2048}, "resJPEGMedHeight": {"value": 1536},
+   "resJPEGThumbRes": {"value": {"size": 30000, "downloadURL": "https://cvws-h2.icloud-content.com/B/AAA/thumb/${f}", "fileChecksum": "ck-thumb"}},
+   "resJPEGThumbFileType": {"value": "public.jpeg"}, "resJPEGThumbWidth": {"value": 508}, "resJPEGThumbHeight": {"value": 381}}},
+ {"recordName": "ASSET-EDITED", "recordType": "CPLAsset", "recordChangeTag": "a2", "fields": {"masterRef": {"value": {"recordName": "MASTER-EDITED", "action": "NONE"}}, "assetDate": {"value": 1717243800000}, "duration": {"value": 0},
+   "resJPEGFullRes": {"value": {"size": 900000, "downloadURL": "https://cvws-h2.icloud-content.com/B/BBB/${f}", "fileChecksum": "ck-edited"}},
+   "resJPEGFullFileType": {"value": "public.heic"}, "resJPEGFullWidth": {"value": 3024}, "resJPEGFullHeight": {"value": 4032}}},
+ {"recordName": "MASTER-EDITED", "recordType": "CPLMaster", "recordChangeTag": "m2", "fields": {
+   "resOriginalRes": {"value": {"size": 3500000, "downloadURL": "https://cvws-h2.icloud-content.com/B/CCC/${f}", "fileChecksum": "ck-orig-unedited"}},
+   "resOriginalFileType": {"value": "public.jpeg"}, "resOriginalWidth": {"value": 5712}, "resOriginalHeight": {"value": 4284}}},
+ {"recordName": "ASSET-MOVIE", "recordType": "CPLAsset", "recordChangeTag": "a3", "fields": {"masterRef": {"value": {"recordName": "MASTER-MOVIE", "action": "NONE"}}, "assetDate": {"value": 1717300000000}, "duration": {"value": 4.2}}},
+ {"recordName": "MASTER-MOVIE", "recordType": "CPLMaster", "recordChangeTag": "m3", "fields": {
+   "resOriginalRes": {"value": {"size": 9000000, "downloadURL": "https://cvws-h2.icloud-content.com/B/DDD/${f}", "fileChecksum": "ck-movie"}},
+   "resOriginalFileType": {"value": "com.apple.quicktime-movie"}}},
+ {"recordName": "ASSET-JPEG-ONLY-PREVIEW", "recordType": "CPLAsset", "recordChangeTag": "a4", "fields": {"masterRef": {"value": {"recordName": "MASTER-JPEG-ONLY-PREVIEW", "action": "NONE"}}, "assetDate": {"value": 1717400000000}, "duration": {"value": 0}}},
+ {"recordName": "MASTER-JPEG-ONLY-PREVIEW", "recordType": "CPLMaster", "recordChangeTag": "m4", "fields": {
+   "resOriginalRes": {"value": {"size": 100, "downloadURL": "https://cvws-h2.icloud-content.com/B/EEE/${f}"}},
+   "resOriginalFileType": {"value": "public.tiff"},
+   "resJPEGMedRes": {"value": {"size": 300000, "downloadURL": "https://cvws-h2.icloud-content.com/B/EEE/med/${f}", "fileChecksum": "ck-med-4"}},
+   "resJPEGMedFileType": {"value": "public.jpeg"}, "resJPEGMedWidth": {"value": 2048}, "resJPEGMedHeight": {"value": 1536}}}
+]}

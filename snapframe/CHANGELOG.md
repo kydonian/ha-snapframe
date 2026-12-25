@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.3.1]
+
+- The album link of albums made on iOS 27 (`https://photos.icloud.com/shared/album/<id>`) works: it is read through Apple's CloudKit public album API, which the older `www.icloud.com/sharedalbum/#<id>` form's web stream does not serve. Both forms are accepted; the original (HEIC included) is downloaded, never converted.
+- A link that is refused is now explained by part (scheme, host, path, id) in the log, without echoing it.
+
 ## [4.3.0]
 
 - Album source: `album_url` (password option) is the public link of an iCloud Shared Album, mirrored every `album_sync_minutes` (default 30) into the `Shared album` folder. No Apple credentials. Off when empty. A delete guard keeps removals back when a run would remove more than 10 photos or 20 % of the mirror, and clears itself. See the README.
