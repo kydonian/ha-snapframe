@@ -30,12 +30,18 @@ log = logging.getLogger("snapframe")
 
 # Photo file types the frame lists and serves. HEIC/HEIF are shown as they are: the resize route decodes them.
 PHOTO_EXT = (".jpg", ".jpeg", ".png", ".heic", ".heif")
-# HEIC/HEIF, which an upload stores as received instead of re-encoding.
-HEIC_EXT = (".heic", ".heif")
-# File types the upload accepts. JPEG and PNG are re-encoded to JPEG (GPS dropped); HEIC is kept.
-UPLOAD_EXT = PHOTO_EXT
-# Largest accepted request body in bytes.
-MAX_UPLOAD_BYTES = 30 * 1024 * 1024
+# Pictures that need a whole decode (not JPEG) are refused above this many pixels: the decode takes about 20 bytes a
+# pixel, which is 270 MB for a 24 MP phone photo, and the Yellow has 1.9 GB for everything. JPEG is decoded at reduced size.
+MAX_FULL_DECODE_PIXELS = 16_000_000
+# Renders that may wait for the one that is running; more get a 503 at once (the page moves on to the next photo), so
+# that the server's few threads are never all held and /health always answers.
+MAX_WAITING_RENDERS = 2
+# Server threads. Decoding is one at a time whatever this is.
+SERVER_THREADS = 6
+# What the cache is filled with after a sync, and the pause between two photos so that a request is never kept waiting
+# long: 2048 is what a retina iPad asks for, 1600 what the others ask for.
+PRERENDER_WIDTHS = (2048, 1600)
+PRERENDER_PAUSE = 0.3
 # Widths a client may ask for; anything else snaps to the closest.
 SIZES = (512, 1024, 1600, 2048)
 # The folder of the photo library that the album source owns.
@@ -89,42 +95,23 @@ def is_hidden(parts) -> bool:
     return any(p.startswith((".", "_")) for p in parts)
 
 
-def safe_filename_stem(name: str) -> str:
-    stem = re.sub(r"[^\w\-() ]", "_", Path(name).stem, flags=re.UNICODE).strip(" .")
-    return stem[:80] or "upload"
+class PictureTooBig(Exception):
+    """A picture that would need more memory to decode than MAX_FULL_DECODE_PIXELS allows."""
 
 
-def unique_path(folder: Path, stem: str, ext: str) -> Path:
-    dest, n = folder / (stem + ext), 1
-    while dest.exists():
-        dest = folder / "{}_{}{}".format(stem, n, ext)
-        n += 1
-    return dest
-
-
-def store_as_jpeg(img, folder: Path, stem: str, quality: int) -> Path:
-    """Re-encode to a JPEG in folder. Only the date survives of the metadata: no GPS."""
-    taken = exif_date(img)
-    img = ImageOps.exif_transpose(img)
-    img = img.convert("RGB")
-    exif = Image.Exif()
-    if taken:
-        exif[0x0132] = taken.strftime("%Y:%m:%d %H:%M:%S")
-    folder.mkdir(parents=True, exist_ok=True)
-    dest = unique_path(folder, stem, ".jpg")
-    img.save(dest, "JPEG", quality=quality, optimize=True, exif=exif)
-    return dest
-
-
-def store_verbatim(stream, folder: Path, stem: str, ext: str) -> Path:
-    """Store a HEIC/HEIF as received, once Pillow has shown that it opens and decodes."""
-    data = stream.read()
-    with Image.open(io.BytesIO(data)) as img:
-        img.load()
-    folder.mkdir(parents=True, exist_ok=True)
-    dest = unique_path(folder, stem, ext)
-    dest.write_bytes(data)
-    return dest
+def render_jpeg(path: Path, width: int, dest: Path, quality: int = 85) -> None:
+    """Write a JPEG of the picture, at most width x width, without its metadata. Memory stays bounded: a JPEG is decoded
+    at reduced size, and any other type is refused above MAX_FULL_DECODE_PIXELS (HEIC and PNG decode whole)."""
+    with Image.open(path) as img:
+        if img.format != "JPEG" and img.width * img.height > MAX_FULL_DECODE_PIXELS:
+            raise PictureTooBig("{}x{}".format(img.width, img.height))
+        img.draft("RGB", (width, width))
+        img.thumbnail((width, width))
+        if img.getexif().get(0x0112, 1) != 1:
+            img = ImageOps.exif_transpose(img)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        img.save(dest, "JPEG", quality=quality)
 
 
 def build_id() -> str:
@@ -139,13 +126,15 @@ def build_id() -> str:
 
 
 def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_start="",
-               sleep_end="", jpg_quality=90, sync=None, last_seen_path=None) -> Flask:
+               sleep_end="", sync=None, last_seen_path=None) -> Flask:
     if len(token) < 16:
         raise ValueError("access token must be at least 16 characters")
     root = Path(photo_dir).resolve()
     cache = Path(cache_dir)
     expected_cookie = cookie_value(token)
+    # one decode at a time, and a short queue behind it (MAX_WAITING_RENDERS)
     resize_lock = threading.Lock()
+    queue_slots = threading.BoundedSemaphore(1 + MAX_WAITING_RENDERS)
     seen = {"at": None, "written": 0.0}
     if last_seen_path:
         try:
@@ -165,7 +154,6 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
                 log.warning("could not store the last-seen time")
 
     app = Flask(__name__, static_folder=str(ASSET_DIR / "static"), static_url_path="/static")
-    app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 
     def authorised() -> bool:
         header = request.headers.get("X-SnapFrame-Token", "")
@@ -187,8 +175,6 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
                 return resp
         if not authorised():
             return Response("Unauthorized", 401)
-        if request.method == "POST" and not request.headers.get("X-Requested-With"):
-            return Response("Forbidden", 403)
         if request.method == "GET" and request.endpoint in HEARTBEAT_ENDPOINTS:
             note_seen()
         return None
@@ -299,6 +285,27 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
         taken = taken or datetime.fromtimestamp(path.stat().st_mtime)
         return jsonify({"date": "{} {}".format(MONTHS[taken.month - 1], taken.year)})
 
+    def cache_file(rel: str, mtime_ns: int, width: int) -> Path:
+        key = hashlib.sha256("{}|{}|{}".format(rel, mtime_ns, width).encode()).hexdigest()
+        return cache / (key + ".jpg")
+
+    def ensure_cached(rel: str, path: Path, width: int) -> Path:
+        """The cached JPEG of a photo at a width, made (one at a time) when it is not there yet."""
+        cached = cache_file(rel, path.stat().st_mtime_ns, width)
+        if not cached.is_file():
+            with resize_lock:
+                if not cached.is_file():
+                    cache.mkdir(parents=True, exist_ok=True)
+                    fd, tmp = tempfile.mkstemp(dir=cache, suffix=".tmp")
+                    os.close(fd)
+                    try:
+                        render_jpeg(path, width, Path(tmp))
+                        os.replace(tmp, cached)
+                    finally:
+                        if os.path.exists(tmp):
+                            os.unlink(tmp)
+        return cached
+
     @app.route("/photo/<path:rel>")
     def photo(rel):
         """A resized re-encode of the photo. The original, with its metadata, is never sent."""
@@ -307,53 +314,47 @@ def create_app(token: str, photo_dir, cache_dir, slideshow_seconds=30, sleep_sta
             return Response("not found", 404)
         want = request.args.get("w", type=int) or 1600
         width = min(SIZES, key=lambda s: abs(s - want))
-        key = hashlib.sha256("{}|{}|{}".format(rel, path.stat().st_mtime_ns, width).encode()).hexdigest()
-        cached = cache / (key + ".jpg")
+        cached = cache_file(rel, path.stat().st_mtime_ns, width)
         if not cached.is_file():
-            with resize_lock:
-                if not cached.is_file():
-                    try:
-                        cache.mkdir(parents=True, exist_ok=True)
-                        with Image.open(path) as img:
-                            img.draft("RGB", (width, width))
-                            img = ImageOps.exif_transpose(img).convert("RGB")
-                            img.thumbnail((width, width))
-                            fd, tmp = tempfile.mkstemp(dir=cache, suffix=".tmp")
-                            os.close(fd)
-                            img.save(tmp, "JPEG", quality=85)
-                        os.replace(tmp, cached)
-                    except (OSError, Image.DecompressionBombError) as e:
-                        log.warning("cannot resize %s: %s", rel, e)
-                        return Response("unreadable image", 422)
+            if not queue_slots.acquire(blocking=False):
+                return Response("busy", 503, {"Retry-After": "5"})
+            try:
+                cached = ensure_cached(rel, path, width)
+            except PictureTooBig:
+                log.warning("not decoding %s: too many pixels", rel)
+                return Response("picture too large", 422)
+            except (OSError, Image.DecompressionBombError) as e:
+                log.warning("cannot resize %s: %s", rel, type(e).__name__)
+                return Response("unreadable image", 422)
+            finally:
+                queue_slots.release()
         return send_file(cached, mimetype="image/jpeg", max_age=86400)
 
-    @app.route("/upload", methods=["POST"])
-    def upload():
-        f = request.files.get("file")
-        if f is None or not f.filename:
-            return jsonify({"ok": False, "error": "no file"}), 400
-        album = request.form.get("album", "").strip()
-        if album and not ALBUM_RE.match(album):
-            return jsonify({"ok": False, "error": "bad album name"}), 400
-        if Path(f.filename).suffix.lower() not in UPLOAD_EXT:
-            return jsonify({"ok": False, "error": "unsupported file type"}), 415
-        try:
-            if Path(f.filename).suffix.lower() in HEIC_EXT:
-                dest = store_verbatim(f.stream, root / album if album else root, safe_filename_stem(f.filename),
-                                      Path(f.filename).suffix.lower())
-                return jsonify({"ok": True, "saved": dest.relative_to(root).as_posix()})
-            with Image.open(f.stream) as img:
-                img.load()
-                dest = store_as_jpeg(img, root / album if album else root,
-                                     safe_filename_stem(f.filename), jpg_quality)
-        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-            return jsonify({"ok": False, "error": "not a readable image"}), 415
-        return jsonify({"ok": True, "saved": dest.relative_to(root).as_posix()})
+    def prerender():
+        """Fill the cache for every photo, newest first (the page's order), one at a time with a pause, then drop the
+        cache entries of photos that are gone or changed. Called after a sync and at start-up."""
+        keep = set()
+        for rel in reversed(list_photos("")):
+            path = photo_path(rel)
+            if path is None:
+                continue
+            for width in SIZES:
+                keep.add(cache_file(rel, path.stat().st_mtime_ns, width).name)
+            for width in PRERENDER_WIDTHS:
+                try:
+                    ensure_cached(rel, path, width)
+                except (PictureTooBig, OSError, Image.DecompressionBombError) as e:
+                    log.warning("not pre-rendering %s: %s", rel, type(e).__name__)
+                time.sleep(PRERENDER_PAUSE)
+        if cache.is_dir():
+            for f in cache.iterdir():
+                if f.name not in keep:
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
 
-    @app.errorhandler(413)
-    def too_large(_):
-        return jsonify({"ok": False, "error": "file too large"}), 413
-
+    app.prerender = prerender
     return app
 
 
@@ -362,7 +363,6 @@ def main():
                         format="%(asctime)s [%(levelname)s] %(message)s")
     from waitress import serve
     photo_dir = Path(os.environ["PHOTO_DIR"])
-    quality = int(os.environ.get("JPG_QUALITY", "90"))
     sync = None
     link = os.environ.get("ALBUM_URL", "").strip()
     if link:
@@ -372,16 +372,19 @@ def main():
             log.error("album source off: %s", e)
     app = create_app(os.environ["ACCESS_TOKEN"], photo_dir, os.environ["CACHE_DIR"],
                      int(os.environ.get("SLIDESHOW_SECONDS", "30")),
-                     os.environ.get("SLEEP_START", ""), os.environ.get("SLEEP_END", ""), quality,
+                     os.environ.get("SLEEP_START", ""), os.environ.get("SLEEP_END", ""),
                      sync=sync, last_seen_path=Path(os.environ["DATA_DIR"]) / "last_seen")
     if sync:
+        sync.after_run = app.prerender
         log.info("album source on, every %s min", os.environ.get("ALBUM_SYNC_MINUTES", "30"))
         threading.Thread(target=sync.run_forever, args=(int(os.environ.get("ALBUM_SYNC_MINUTES", "30")),),
                          daemon=True).start()
     else:
         log.info("album source off (no album_url)")
+    # the cache is brought up to date shortly after start, in the background, and again after every sync
+    threading.Thread(target=lambda: (time.sleep(20), app.prerender()), daemon=True).start()
     log.info("serving %s on :8099", photo_dir)
-    serve(app, host="0.0.0.0", port=8099, threads=8, max_request_body_size=MAX_UPLOAD_BYTES + 1024 * 1024)
+    serve(app, host="0.0.0.0", port=8099, threads=SERVER_THREADS, max_request_body_size=1024 * 1024)
 
 
 if __name__ == "__main__":

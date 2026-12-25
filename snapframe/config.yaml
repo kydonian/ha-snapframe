@@ -1,7 +1,7 @@
 name: "SnapFrame"
-version: "4.4.0"
+version: "4.4.1"
 slug: "snapframe"
-description: "Photo frame for an old iPad or tablet: slideshow, albums, HEIC shown as is, web upload, optional iCloud Shared Album source. Token-protected."
+description: "Photo frame for an old iPad or tablet: slideshow and tap controls, HEIC shown as is, optional iCloud Shared Album source. Token-protected."
 url: "https://github.com/kydonian/ha-snapframe"
 arch:
   - aarch64
@@ -16,7 +16,6 @@ options:
   slideshow_seconds: 30
   sleep_start: ""
   sleep_end: ""
-  jpg_quality: 90
   album_url: ""
   album_sync_minutes: 30
 schema:
@@ -24,9 +23,10 @@ schema:
   slideshow_seconds: int(3,300)
   sleep_start: str
   sleep_end: str
-  jpg_quality: int(1,100)
   album_url: password
   album_sync_minutes: int(5,1440)
+# Supervisor restarts the add-on when this stops answering (the user setting `watchdog` must be on too)
+watchdog: "http://[HOST]:[PORT:8099]/health"
 ports:
   8099/tcp: 8099
 ports_description:

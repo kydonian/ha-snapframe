@@ -16,13 +16,12 @@ Repositories. The Supervisor builds the image on the HA box; there is no registr
 - On the iPad, open `http://<ha>:8099/?token=<access_token>` once in Safari. It sets a cookie and
   redirects to `/`, so the token is not left in the address bar. Then Share → Add to Home Screen and
   launch from the icon: full screen, without Safari's bars. Tap the top of the screen for the menu:
-  album, seconds per photo, shuffle, upload (the other taps are in Controls below). iOS may not share Safari's cookie with a Home Screen app, so the manifest
+  album, seconds per photo, shuffle (the other taps are in Controls below). iOS may not share Safari's cookie with a Home Screen app, so the manifest
   served to a signed-in browser has a `start_url` of `/?token=…`: the token is stored on that device only,
   and each launch signs the app in. The manifest and icons are readable without the token; they hold no secret.
-- Photos live in the HA media folder under `snapframe/`; each subfolder is an album. Upload takes
-  JPEG, PNG and HEIC (30 MB each). JPEG and PNG are stored as a JPEG with only its date kept; a HEIC is
-  stored as received. HEIC files (uploaded, copied in, or synced) are listed and shown as they are: the add-on decodes
-  them itself and the iPad is only ever sent a resized JPEG.
+- Photos live in the HA media folder under `snapframe/`; each subfolder is an album. There is no upload: photos come
+  from the album source below, or are copied into the folder by hand. JPEG, PNG and HEIC/HEIF files are listed and
+  shown as they are; the add-on decodes HEIC itself and the iPad is only ever sent a resized JPEG.
 - Options: [`config.yaml`](snapframe/config.yaml). `sleep_start`/`sleep_end` (`HH:MM`) blank the
   screen by the iPad's clock.
 
@@ -61,10 +60,11 @@ is refused at start-up, and the log says which part (scheme, host, path or id), 
 - **How it reads:** the calls the public album page makes (CloudKit `records/resolve`, then `records/query` on the
   partition it names; or the older `webstream`, `webasseturls`), then downloads from `*.icloud-content.com`. Only
   those hosts are ever contacted. No Apple ID, no password, no cookie: nothing here can sign in to, or change, anyone's iCloud.
-- **Resolution:** a photo's edited version if it has one, else its original (HEIC, JPEG or PNG), else the largest
-  JPEG version. A CloudKit album from iOS 27 serves the full-size originals (5712 px wide HEIC in the one real album
-  seen) next to 2048 px and 508 px versions. The older web stream lists several sizes and the largest is taken.
-- **HEIC:** kept as it is, never converted. Videos are skipped (the frame shows photos).
+- **Resolution:** a photo's edited version if it has one, else its original. Of the versions of that, a JPEG of 2048 px or
+  more on its long edge is taken (the smallest such): the page shows 2048 px at most, a JPEG decodes in a few MB, and it
+  is about 0.3 MB on disk against 3 MB for the 5712 px HEIC original that a CloudKit album also offers. Only when there is
+  no such JPEG is a HEIC or PNG of at most 16 MP taken, as it is; a photo with neither is skipped.
+- **HEIC:** kept as it is when taken, never converted. Videos are skipped (the frame shows photos).
 - **Order:** by the date each photo was taken, which the sync gives the file.
 - **The link is a secret.** Anyone who has it can view the album, and Apple, not you, holds those photos
   (shared albums are outside Advanced Data Protection). It is a password option, never logged, never in `/status`.
@@ -97,6 +97,14 @@ album (heart on = shown, heart off = gone):
   is a policy and a pin, not a guarantee.
 - **osxphotos** on a Mac signed in to Photos: `osxphotos export --update --cleanup --favorite` from the Mac's own Photos library. No web session to expire, but the whole library must sync onto that Mac,
   which needs a logged-in session and Full Disk Access.
+
+## Memory
+
+The frame's host is small (a Home Assistant Yellow has 1.9 GB for everything), so memory is bounded in code
+(`tests/test_snapframe.py`, `TestMemory`): a JPEG is decoded at reduced size (peak about 60 MB for the whole process),
+a HEIC or PNG over 16 MP is refused (a 24 MP HEIC took 300 to 440 MB), one picture is decoded at a time with at most
+two more waiting (then 503, so `/health` always answers), downloads go to disk in chunks, the album's listing is read a
+page at a time, and the resized JPEGs are cached on disk and filled in the background after each sync.
 
 ## Status endpoint
 

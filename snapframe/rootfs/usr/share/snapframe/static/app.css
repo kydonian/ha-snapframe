@@ -22,5 +22,4 @@ html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: h
 #menu select, #menu .btn, #menu label { font-size: 18px; margin-right: 14px; }
 #menu .btn { display: inline-block; padding: 6px 14px; border: 1px solid #888; border-radius: 6px;
   background: none; color: #fff; }
-#status { margin-top: 8px; font-size: 15px; color: #bbb; }
 #sleep { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: #000; display: none; }

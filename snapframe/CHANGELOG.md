@@ -1,5 +1,11 @@
 # Changelog
 
+## [4.4.1]
+
+- Memory: the Yellow's kernel killed the add-on (OOM) while it decoded a 5712 px HEIC (about 300 MB). The album source now takes the album's 2048 px JPEG version of a photo instead of the HEIC original (about 0.3 MB against 3 MB each on disk); the page decodes a JPEG at reduced size; a HEIC or PNG over 16 MP is refused; one decode at a time, a short queue behind it, then 503; downloads stream to disk; the album's listing is read a page at a time; the picture cache is filled after each sync and start-up, newest first, and pruned.
+- `watchdog` is set, so Supervisor restarts the add-on when `/health` stops answering (the user setting `watchdog` must be on).
+- Upload is gone: no button, no `/upload`, no `jpg_quality` option. Photos come from the album or are copied into the folder by hand.
+
 ## [4.4.0]
 
 - Tap zones on the slideshow: top of the screen opens and closes the menu, left third previous, middle third pause or resume, right third next. See the README, "Controls".

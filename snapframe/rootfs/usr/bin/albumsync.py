@@ -50,8 +50,15 @@ MAX_REMOVE_COUNT = 10
 MAX_REMOVE_FRACTION = 0.2
 # A held removal that stays exactly the same this long is a real change, not a glitch: it goes ahead.
 HOLD_RELEASE_SECONDS = 24 * 3600
-# Largest accepted download.
-MAX_DOWNLOAD_BYTES = 80 * 1024 * 1024
+# Largest accepted download. A download goes to disk in chunks, never into memory whole.
+MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024
+DOWNLOAD_CHUNK = 64 * 1024
+# The frame decodes HEIC and PNG whole, and that takes about 20 bytes a pixel: pictures above this many pixels are not
+# taken (a 12 MP phone photo is 12.2 M). JPEG is decoded at reduced size and has no limit.
+MAX_DECODE_PIXELS = 16_000_000
+# A JPEG version whose long edge is at least this is shown instead of a HEIC original: 2048 px is what the page asks for.
+SHOWN_EDGE = 2000
+MIN_SHOWN_EDGE = 1600
 # Photo guids asked about per request.
 URL_BATCH = 50
 BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -163,16 +170,22 @@ class UrlLibFetcher:
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise AlbumUnreachable(type(e).__name__) from None
 
-    def get_bytes(self, url, limit):
+    def download(self, url, limit, out):
+        """Copy the response body into the open file `out`, in chunks; refuse more than `limit` bytes."""
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 SnapFrame"})
+        total = 0
         try:
             with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 (host checked by the caller)
-                data = r.read(limit + 1)
+                while True:
+                    chunk = r.read(DOWNLOAD_CHUNK)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        raise AlbumUnreachable("too large")
+                    out.write(chunk)
         except (urllib.error.URLError, OSError) as e:
             raise AlbumUnreachable(type(e).__name__) from None
-        if len(data) > limit:
-            raise AlbumUnreachable("too large")
-        return data
 
 
 @dataclass
@@ -219,9 +232,12 @@ def _field(fields, name):
 
 
 def ck_choose(fields):
-    """(file type, extension, download URL, size, checksum, pixel area) of the best still version in a CloudKit record's
-    fields, or None. The original wins, whatever its image type (HEIC too); otherwise the largest JPEG/HEIC version."""
-    best = None
+    """(file type, extension, download URL, size, checksum, pixel area) of the version of a CloudKit record to show, or
+    None. A JPEG version is preferred to the original: the smallest one whose long edge is at least SHOWN_EDGE (else the
+    largest of at least MIN_SHOWN_EDGE), because the page shows 2048 px at most and a JPEG is decoded cheaply. Failing
+    that, the largest HEIC/PNG version with at most MAX_DECODE_PIXELS pixels and a long edge of at least MIN_SHOWN_EDGE (a
+    thumbnail is never shown in place of a photo that is too big to decode)."""
+    cands = []
     for key, v in (fields or {}).items():
         m = re.match(r"^res(.+)Res$", key)
         value = v.get("value") if isinstance(v, dict) else None
@@ -230,24 +246,31 @@ def ck_choose(fields):
         name = m.group(1)
         ftype = str(_field(fields, "res{}FileType".format(name)) or "").lower()
         ext = CLOUDKIT_IMAGE_TYPES.get(ftype)
-        if not ext:
-            continue
         w, h = _field(fields, "res{}Width".format(name)), _field(fields, "res{}Height".format(name))
-        area = w * h if isinstance(w, int) and isinstance(h, int) else 0
-        rank = (name == "Original", area, value.get("size") if isinstance(value.get("size"), int) else 0)
-        if best is None or rank > best[0]:
-            url = value["downloadURL"].replace("${f}", "photo." + ext)
-            best = (rank, (ftype, ext, url, rank[2], str(value.get("fileChecksum") or ""), area))
-    return best[1] if best else None
+        if not ext or not isinstance(w, int) or not isinstance(h, int) or w <= 0 or h <= 0:
+            continue
+        size = value.get("size") if isinstance(value.get("size"), int) else 0
+        url = value["downloadURL"].replace("${f}", "photo." + ext)
+        cands.append((ftype, ext, url, size, str(value.get("fileChecksum") or ""), w * h, max(w, h)))
+    jpegs = sorted((c for c in cands if c[1] == "jpg" and c[6] >= MIN_SHOWN_EDGE), key=lambda c: c[5])
+    enough = [c for c in jpegs if c[6] >= SHOWN_EDGE]
+    pick = enough[0] if enough else (jpegs[-1] if jpegs else None)
+    if pick is None:
+        small = [c for c in cands if c[5] <= MAX_DECODE_PIXELS and c[6] >= MIN_SHOWN_EDGE]
+        pick = max(small, key=lambda c: c[5]) if small else None
+    return pick[:6] if pick else None
 
 
-def ck_items(records) -> dict:
-    """guid -> Item for the still photos of a CloudKit album's records (a CPLAsset and its CPLMaster each). An edited
-    photo's own versions win over the original's. Videos are skipped; the file name is a hash of Apple's record name."""
+def ck_items(records, into=None):
+    """(guid -> Item, the records left over) for the still photos among a CloudKit album's records (a CPLAsset and its
+    CPLMaster each). An edited photo's own versions win over the original's. Videos are skipped; the file name is a hash
+    of Apple's record name. Records are taken a page at a time: the left-over ones (an asset whose master has not come
+    yet, a master not yet used) are passed in again with the next page, so a long album is never held whole."""
     import hashlib
+    used, matched = set(), set()
     masters = {r["recordName"]: r for r in records
                if isinstance(r, dict) and r.get("recordType") == "CPLMaster" and isinstance(r.get("recordName"), str)}
-    items = {}
+    items = into if into is not None else {}
     for r in records:
         if not isinstance(r, dict) or r.get("recordType") != "CPLAsset" or not isinstance(r.get("recordName"), str):
             continue
@@ -256,6 +279,8 @@ def ck_items(records) -> dict:
         master = masters.get(ref.get("recordName")) if isinstance(ref, dict) else None
         if not master:
             continue
+        matched.add(r["recordName"])
+        used.add(master["recordName"])
         mf = master.get("fields") or {}
         duration = _field(fields, "duration")
         if (isinstance(duration, (int, float)) and duration > 0) or "movie" in str(_field(mf, "resOriginalFileType") or ""):
@@ -269,7 +294,8 @@ def ck_items(records) -> dict:
         created = date / 1000 if isinstance(date, (int, float)) and date > 0 else time.time()
         tag = checksum or str(r.get("recordChangeTag") or "") + str(master.get("recordChangeTag") or "") or str(size)
         items[guid] = Item(guid, tag, size, created, url)
-    return items
+    left = [r for r in records if isinstance(r, dict) and r.get("recordName") not in matched | used]
+    return items, left
 
 
 class AlbumSync:
@@ -284,6 +310,8 @@ class AlbumSync:
         self.fetcher = fetcher or UrlLibFetcher()
         self.clock = clock
         self._lock = threading.Lock()
+        # called after every successful run (the page's picture cache is brought up to date there)
+        self.after_run = None
         self._status = {"state": "disabled" if not self.token else "starting", "photos": 0,
                         "held_removals": 0, "last_ok": None, "last_attempt": None}
         self.state = self._load()
@@ -351,7 +379,7 @@ class AlbumSync:
             raise AlbumUnreachable("unexpected partition host")
         url = "https://{}{}/shared/records/query?remapEnums=true&publicAccessAuthToken={}".format(
             partition.hostname, CLOUDKIT_DB, quote(str(access["token"]), safe=""))
-        records, marker = [], ""
+        items, left, marker = {}, [], ""
         for _ in range(CLOUDKIT_MAX_PAGES):
             payload = {"query": {"recordType": CLOUDKIT_QUERY, "filterBy": [{
                 "fieldName": "direction", "comparator": "EQUALS", "fieldValue": {"value": "ASCENDING", "type": "STRING"}}]},
@@ -360,14 +388,15 @@ class AlbumSync:
                 payload["continuationMarker"] = marker
             page = self._ck_post(url, payload)
             batch = page.get("records")
-            records += batch if isinstance(batch, list) else []
+            items, left = ck_items(left + (batch if isinstance(batch, list) else []), items)
+            left = left[-CLOUDKIT_PAGE * 2:]  # only what a later page can still pair up
             nxt = page.get("continuationMarker") or ""
             if not nxt or not batch or nxt == marker:
                 break
             marker = nxt
         else:
             raise AlbumUnreachable("album listing too long")
-        return ck_items(records)
+        return items
 
     def _items(self, photos) -> dict:
         """guid -> Item for the photos worth showing: the largest version of each; videos and odd ids skipped."""
@@ -411,12 +440,29 @@ class AlbumSync:
             raise ValueError("refusing a path outside the sync folder")
         return path
 
-    def _store(self, item: Item, data: bytes, ext: str) -> str:
+    def _fetch(self, item: Item, url: str):
+        """Download to a temporary file in the folder, never into memory; (path, extension) or None."""
+        fd, tmp = tempfile.mkstemp(dir=self.folder, prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                self.fetcher.download(url, MAX_DOWNLOAD_BYTES, f)
+            with open(tmp, "rb") as f:
+                ext = sniff_extension(f.read(16))
+            if ext:
+                return tmp, ext
+        except AlbumUnreachable:
+            pass
+        except OSError as e:
+            log.warning("could not write a download: %s", type(e).__name__)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return None
+
+    def _store(self, item: Item, tmp: str, ext: str) -> str:
         name = "{}.{}".format(item.guid, ext)
         dest = self._inside(name)
-        fd, tmp = tempfile.mkstemp(dir=self.folder, prefix=".tmp-")
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
         os.utime(tmp, (item.created, item.created))
         os.replace(tmp, dest)
         return name
@@ -466,17 +512,12 @@ class AlbumSync:
             if not url or not (content_host_ok(url) if self.kind == "cloudkit" else download_host_ok(url)):
                 failed += 1
                 continue
-            try:
-                data = self.fetcher.get_bytes(url, MAX_DOWNLOAD_BYTES)
-            except AlbumUnreachable:
-                failed += 1
-                continue
-            ext = sniff_extension(data)
-            if not ext:
+            got = self._fetch(item, url)
+            if not got:
                 failed += 1
                 continue
             old = self.state.files.get(item.guid)
-            name = self._store(item, data, ext)
+            name = self._store(item, got[0], got[1])
             if old and old["name"] != name:
                 try:
                     self._inside(old["name"]).unlink(missing_ok=True)
@@ -496,6 +537,11 @@ class AlbumSync:
                              "held_removals": held, "last_ok": now})
         log.info("album sync: %d photos, %d added, %d removed, %d held, %d not fetched",
                  len(self.state.files), added, len(remove), held, failed)
+        if self.after_run:
+            try:
+                self.after_run()
+            except Exception:  # a failed follow-up must not fail the sync
+                log.exception("after-sync step failed")
 
     def run_forever(self, minutes: int):
         time.sleep(10)

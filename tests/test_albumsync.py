@@ -66,7 +66,7 @@ class Fake:
         self.ck_resolve = load("cloudkit_resolve.json")
         self.ck_query = load("cloudkit_query.json")
         # download path -> bytes. The edited photo's own version is a HEIC, the other JPEG-only photo has a JPEG
-        self.ck_blobs = {"/B/AAA/photo.heic": HEIC, "/B/BBB/photo.heic": heic(), "/B/EEE/med/photo.jpg": jpeg("blue")}
+        self.ck_blobs = {"/B/AAA/med/photo.jpg": jpeg("red"), "/B/BBB/photo.heic": heic(), "/B/EEE/med/photo.jpg": jpeg("blue")}
         self.fail = None
         self.redirect_first = False
         self.posts, self.gets = [], []
@@ -94,7 +94,11 @@ class Fake:
         assert payload["zoneID"] == self.ck_resolve["results"][0]["zoneID"]
         return 200, copy.deepcopy(self.ck_query)
 
-    def get_bytes(self, url, limit):
+    def download(self, url, limit, out):
+        """Write the body into the open file, as the real client does: nothing is held in memory whole."""
+        out.write(self.get_blob(url, limit))
+
+    def get_blob(self, url, limit):
         self.gets.append(url)
         if self.fail:
             raise AlbumUnreachable(self.fail)
@@ -192,34 +196,57 @@ class TestCloudKit(Base):
     def make(self, link=None):
         return super().make(link or CK_LINK)
 
-    def test_first_run_takes_the_original_heic_and_an_edited_version_and_skips_video(self):
+    def test_first_run_takes_the_2048_jpeg_when_there_is_one_and_skips_video_and_oversize(self):
         self.sync.run_once()
         names = self.names()
-        self.assertEqual(len(names), 3)  # original heic, edited heic, the photo with only a JPEG version
-        self.assertTrue(all(n.startswith("ck-") and re.match(r"^ck-[0-9a-f]{32}\.(heic|jpg)$", n) for n in names), names)
+        self.assertEqual(len(names), 3)  # the 2048 jpeg of the first, the edited HEIC (no JPEG), the second JPEG-only one
+        self.assertTrue(all(re.match(r"^ck-[0-9a-f]{32}\.(heic|jpg)$", n) for n in names), names)
+        self.assertEqual(sorted(n.rsplit(".", 1)[1] for n in names), ["heic", "jpg", "jpg"])
         gets = sorted(u.split(".com")[1].split("?")[0] for u in self.fake.gets)
-        self.assertEqual(gets, ["/B/AAA/photo.heic", "/B/BBB/photo.heic", "/B/EEE/med/photo.jpg"])  # never the thumb, never the movie
+        # never the 5712 px original beside a 2048 jpeg, never a thumb, never the movie, never the 48 MP original
+        self.assertEqual(gets, ["/B/AAA/med/photo.jpg", "/B/BBB/photo.heic", "/B/EEE/med/photo.jpg"])
         self.assertEqual(self.sync.status()["state"], "ok")
         self.assertEqual(self.sync.status()["photos"], 3)
 
-    def test_heic_is_kept_as_it_is_and_is_the_original_not_the_2048_version(self):
+    def test_a_heic_is_kept_as_it_is_when_it_is_all_there_is_and_not_too_big(self):
         self.sync.run_once()
-        stored = [p for p in self.folder.glob("*.heic")]
-        self.assertEqual(len(stored), 2)
-        self.assertIn(HEIC, [p.read_bytes() for p in stored])
-        self.assertFalse([u for u in self.fake.gets if "/med/" in u and "EEE" not in u])
+        stored = list(self.folder.glob("*.heic"))
+        self.assertEqual(len(stored), 1)
+        self.assertFalse(list(self.folder.glob("*.heic"))[0].read_bytes()[:3] == b"\xff\xd8\xff")
+
+    def test_a_picture_that_would_need_a_huge_decode_is_not_taken(self):
+        items, _ = albumsync.ck_items(self.fake.ck_query["records"])
+        self.assertEqual(len(items), 3)          # the 48 MP HEIC-only photo in the fixture is left out, thumb and all
+        self.assertFalse([i for i in items.values() if "/FFF/" in i.url])
 
     def test_file_time_is_the_photos_date_in_seconds(self):
         self.sync.run_once()
         times = sorted(int(p.stat().st_mtime) for p in self.folder.iterdir())
         self.assertEqual(times, [1715940000, 1717243800, 1717400000])
 
+    def test_downloads_are_streamed_to_disk_and_leave_no_temporary_file(self):
+        self.sync.run_once()
+        self.assertFalse(list(self.folder.glob(".tmp-*")))
+        self.fake.ck_blobs["/B/BBB/photo.heic"] = b"not a photo"
+        self.fake.ck_query["records"][2]["fields"]["resJPEGFullRes"]["value"]["fileChecksum"] = "new"
+        self.sync.run_once()
+        self.assertFalse(list(self.folder.glob(".tmp-*")))
+
+    def test_the_listing_is_taken_a_page_at_a_time_and_a_pair_split_across_pages_is_joined(self):
+        recs = self.fake.ck_query["records"]
+        asset, master = recs[0], recs[1]
+        items, left = albumsync.ck_items([asset])
+        self.assertEqual((items, [r["recordName"] for r in left]), ({}, ["ASSET-HEIC"]))
+        items, left = albumsync.ck_items(left + [master])
+        self.assertEqual(len(items), 1)
+        self.assertEqual(left, [])
+
     def test_a_second_run_fetches_nothing_and_a_changed_checksum_fetches_again(self):
         self.sync.run_once()
         n = len(self.fake.gets)
         self.sync.run_once()
         self.assertEqual(len(self.fake.gets), n)
-        self.fake.ck_query["records"][1]["fields"]["resOriginalRes"]["value"]["fileChecksum"] = "changed"
+        self.fake.ck_query["records"][1]["fields"]["resJPEGMedRes"]["value"]["fileChecksum"] = "changed"
         self.sync.run_once()
         self.assertEqual(len(self.fake.gets), n + 1)
 
@@ -600,8 +627,36 @@ class TestFetcher(unittest.TestCase):
 
     def test_a_download_over_the_limit_is_refused(self):
         with self.assertRaises(AlbumUnreachable):
-            albumsync.UrlLibFetcher().get_bytes(self.serve(200, b""), 10)
-        self.assertEqual(len(albumsync.UrlLibFetcher().get_bytes(self.serve(200, b""), 1000)), 100)
+            albumsync.UrlLibFetcher().download(self.serve(200, b""), 10, io.BytesIO())
+        out = io.BytesIO()
+        albumsync.UrlLibFetcher().download(self.serve(200, b""), 1000, out)
+        self.assertEqual(len(out.getvalue()), 100)
+
+    def test_a_download_is_copied_in_chunks_not_read_whole(self):
+        import http.server
+        import threading
+        reads = []
+
+        class Body(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(10 * albumsync.DOWNLOAD_CHUNK))
+                self.end_headers()
+                self.wfile.write(b"x" * 10 * albumsync.DOWNLOAD_CHUNK)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Body)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        class Out:
+            def write(self, chunk):
+                reads.append(len(chunk))
+        albumsync.UrlLibFetcher().download("http://127.0.0.1:{}/".format(srv.server_address[1]), 10**8, Out())
+        self.assertEqual(sum(reads), 10 * albumsync.DOWNLOAD_CHUNK)
+        self.assertLessEqual(max(reads), albumsync.DOWNLOAD_CHUNK)
 
 
 class TestDisabled(Base):

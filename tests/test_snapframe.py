@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Access control, photo path safety and the upload path."""
+"""Access control, photo path safety, rendering and its memory bounds."""
 
 import io
 import os
@@ -20,7 +20,6 @@ import snapframe  # noqa: E402
 
 TOKEN = "t" * 32
 AUTH = {"X-SnapFrame-Token": TOKEN}
-POST = dict(AUTH, **{"X-Requested-With": "snapframe"})
 
 
 def jpeg_bytes(size=(64, 48), date="2020:05:17 10:00:00", gps=True):
@@ -64,7 +63,7 @@ class TestAccess(Base):
     def test_every_route_but_health_needs_a_token(self):
         for method, url in [("get", "/"), ("get", "/config"), ("get", "/albums"), ("get", "/photos"),
                             ("get", "/photo/a.jpg"), ("get", "/meta/a.jpg"), ("get", "/static/app.js"),
-                            ("get", "/status"), ("post", "/upload")]:
+                            ("get", "/status")]:
             with self.subTest(url=url):
                 self.assertEqual(getattr(self.c, method)(url).status_code, 401)
         self.assertEqual(self.c.get("/health").status_code, 200)
@@ -91,9 +90,19 @@ class TestAccess(Base):
         self.c.set_cookie("snapframe", TOKEN)
         self.assertEqual(self.c.get("/photos").status_code, 401)
 
-    def test_post_needs_the_requested_with_header(self):
-        r = self.c.post("/upload", headers=AUTH)
-        self.assertEqual(r.status_code, 403)
+    def test_there_is_no_upload(self):
+        for url in ("/upload", "/photo/a.jpg", "/photos"):
+            with self.subTest(url=url):
+                self.assertIn(self.c.post(url, headers=AUTH, data={"file": (io.BytesIO(jpeg_bytes()), "n.jpg")}).status_code,
+                              (404, 405))
+        self.assertEqual(sorted(p.name for p in self.photos.iterdir() if p.is_file()),
+                         [".hidden.jpg", "a.jpg", "link.jpg", "notes.txt"])  # nothing was stored
+        self.assertNotIn("upload", [r.rule.strip("/") for r in self.c.application.url_map.iter_rules()])
+        code = (ADDON / "rootfs/usr/bin/snapframe.py").read_text()
+        html = (ADDON / "rootfs/usr/share/snapframe/index.html").read_text()
+        js = (ADDON / "rootfs/usr/share/snapframe/static/app.js").read_text()
+        for text in (code, html, js, (ADDON / "config.yaml").read_text()):
+            self.assertNotRegex(text, r"(?i)upload|jpg_quality|type=\"file\"")
 
     def test_short_token_refused_at_startup(self):
         with self.assertRaises(ValueError):
@@ -158,66 +167,6 @@ class TestPhotos(Base):
         self.assertEqual(self.c.get("/photos?album=../x", headers=AUTH).status_code, 400)
 
 
-class TestUpload(Base):
-    def up(self, data, name="new.jpg", album=""):
-        return self.c.post("/upload", headers=POST,
-                           data={"file": (io.BytesIO(data), name), "album": album},
-                           content_type="multipart/form-data")
-
-    def test_jpeg_is_stored_without_gps_but_with_its_date(self):
-        r = self.up(jpeg_bytes(), "My Photo.JPG", "Trip")
-        self.assertEqual(r.get_json(), {"ok": True, "saved": "Trip/My Photo.jpg"})
-        with Image.open(self.photos / "Trip" / "My Photo.jpg") as img:
-            exif = img.getexif()
-            self.assertEqual(exif.get(0x0132), "2020:05:17 10:00:00")
-            self.assertEqual(len(exif.get_ifd(0x8825)), 0)
-
-    def test_name_clash_does_not_overwrite(self):
-        self.up(jpeg_bytes(), "a.jpg")
-        self.assertTrue((self.photos / "a_1.jpg").is_file())
-
-    def test_filename_cannot_climb_out(self):
-        r = self.up(jpeg_bytes(), "../../evil.jpg")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.get_json()["saved"], "evil.jpg")
-        self.assertFalse((Path(self.tmp.name) / "evil.jpg").exists())
-
-    def test_album_cannot_climb_out_or_be_hidden(self):
-        for album in ["../x", "..", "/etc", "a/b", ".hid", "_kos", "x" * 100]:
-            with self.subTest(album=album):
-                self.assertEqual(self.up(jpeg_bytes(), album=album).status_code, 400)
-
-    def test_file_type_is_checked_by_extension_and_content(self):
-        self.assertEqual(self.up(b"<?php ?>", "x.php").status_code, 415)
-        self.assertEqual(self.up(jpeg_bytes(), "x.gif").status_code, 415)
-        self.assertEqual(self.up(b"not an image", "x.jpg").status_code, 415)
-        self.assertEqual(self.up(b"", "x.jpg").status_code, 415)
-        self.assertFalse((self.photos / "x.jpg").exists())
-
-    def test_size_limit(self):
-        r = self.up(b"0" * (snapframe.MAX_UPLOAD_BYTES + 10), "big.jpg")
-        self.assertEqual(r.status_code, 413)
-
-    def test_pixel_limit(self):
-        old = Image.MAX_IMAGE_PIXELS
-        Image.MAX_IMAGE_PIXELS = 1000
-        try:
-            self.assertEqual(self.up(jpeg_bytes((200, 200))).status_code, 415)
-        finally:
-            Image.MAX_IMAGE_PIXELS = old
-
-    def test_heic_upload_is_stored_as_received(self):
-        data = heic_bytes()
-        r = self.up(data, "Phone.HEIC", "Trip")
-        self.assertEqual(r.get_json(), {"ok": True, "saved": "Trip/Phone.heic"})
-        self.assertEqual((self.photos / "Trip" / "Phone.heic").read_bytes(), data)
-        self.assertFalse(list((self.photos / "Trip").glob("Phone*.jpg")))
-
-    def test_broken_heic_is_refused(self):
-        self.assertEqual(self.up(b"not a heic", "x.heic").status_code, 415)
-        self.assertFalse((self.photos / "x.heic").exists())
-
-
 class TestHeicIsShownAsItIs(Base):
     def test_heic_is_listed_and_served_as_a_resized_jpeg_with_its_date(self):
         data = heic_bytes()
@@ -230,6 +179,103 @@ class TestHeicIsShownAsItIs(Base):
         self.assertEqual(self.c.get("/meta/h.heic", headers=AUTH).status_code, 200)
         self.assertEqual((self.photos / "h.heic").read_bytes(), data)  # untouched, and no sidecar JPEG
         self.assertFalse((self.photos / "h.jpg").exists())
+
+
+class TestMemory(Base):
+    """Rendering never decodes a big picture whole, and never more than one at a time."""
+
+    def peak_mb(self, path, width=2048):
+        """Peak RSS in MB of a fresh interpreter that renders one picture and nothing else."""
+        import subprocess
+        import textwrap
+        code = textwrap.dedent("""
+            import resource, sys, tempfile
+            from pathlib import Path
+            sys.path.insert(0, %r)
+            import snapframe
+            dest = Path(tempfile.mkdtemp()) / "out.jpg"
+            snapframe.render_jpeg(Path(%r), %d, dest)
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            print(peak / (1024 * 1024 if sys.platform == "darwin" else 1024))
+        """) % (str(ADDON / "rootfs/usr/bin"), str(path), width)
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True,
+                             env={"SNAPFRAME_ASSET_DIR": os.environ["SNAPFRAME_ASSET_DIR"]}).stdout
+        return float(out)
+
+    def test_a_2048_px_jpeg_renders_within_100_mb(self):
+        path = self.photos / "big.jpg"
+        Image.effect_noise((2048, 1536), 60).convert("RGB").save(path, "JPEG", quality=85)
+        self.assertLess(self.peak_mb(path), 100)
+
+    def test_a_full_size_jpeg_is_decoded_at_reduced_size(self):
+        path = self.photos / "full.jpg"
+        Image.effect_noise((6000, 4500), 60).convert("RGB").save(path, "JPEG", quality=85)   # 27 MP
+        self.assertLess(self.peak_mb(path), 130)   # decoding it whole would be over 250 MB
+
+    def test_a_picture_that_needs_a_whole_decode_is_refused_when_too_big(self):
+        heic = self.photos / "h.heic"
+        heic.write_bytes(heic_bytes((100, 100)))
+        old = snapframe.MAX_FULL_DECODE_PIXELS
+        snapframe.MAX_FULL_DECODE_PIXELS = 5000
+        try:
+            r = self.c.get("/photo/h.heic?w=512", headers=AUTH)
+        finally:
+            snapframe.MAX_FULL_DECODE_PIXELS = old
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(list((Path(self.tmp.name) / "cache").glob("*")), [])
+        self.assertEqual(self.c.get("/photo/h.heic?w=512", headers=AUTH).status_code, 200)
+
+    def test_only_one_render_runs_and_a_long_queue_gets_503_while_health_answers(self):
+        import threading
+        import time
+        gate, started = threading.Event(), threading.Event()
+        running, peak = [0], [0]
+        real = snapframe.render_jpeg
+
+        def slow(path, width, dest, quality=85):
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+            started.set()
+            gate.wait(5)
+            real(path, width, dest, quality)
+            running[0] -= 1
+        for i in range(6):
+            (self.photos / "p{}.jpg".format(i)).write_bytes(jpeg_bytes())
+        snapframe.render_jpeg = slow
+        codes = {}
+        try:
+            def get(i):
+                codes[i] = self.c.application.test_client().get("/photo/p{}.jpg?w=512".format(i), headers=AUTH).status_code
+            threads = [threading.Thread(target=get, args=(i,)) for i in range(6)]
+            threads[0].start()
+            started.wait(5)
+            for t in threads[1:]:
+                t.start()
+                time.sleep(0.05)
+            self.assertEqual(self.c.get("/health").status_code, 200)   # not behind the renders
+            gate.set()
+            for t in threads:
+                t.join(10)
+        finally:
+            snapframe.render_jpeg = real
+        self.assertEqual(peak[0], 1)
+        self.assertEqual(sorted(codes.values()), [200] * 3 + [503] * 3)
+
+    def test_prerender_fills_the_cache_newest_first_and_drops_what_is_gone(self):
+        old_pause = snapframe.PRERENDER_PAUSE
+        snapframe.PRERENDER_PAUSE = 0
+        cache = Path(self.tmp.name) / "cache"
+        try:
+            self.c.application.prerender()
+            first = sorted(p.name for p in cache.glob("*.jpg"))
+            self.assertEqual(len(first), 2 * len(snapframe.PRERENDER_WIDTHS))      # a.jpg and Trip/b.jpg
+            (cache / ("0" * 64 + ".jpg")).write_bytes(b"x")                          # a stale entry
+            (self.photos / "Trip" / "b.jpg").unlink()
+            self.c.application.prerender()
+        finally:
+            snapframe.PRERENDER_PAUSE = old_pause
+        self.assertEqual(len(list(cache.glob("*.jpg"))), len(snapframe.PRERENDER_WIDTHS))
+        self.assertFalse((cache / ("0" * 64 + ".jpg")).exists())
 
 
 class TestPageControls(unittest.TestCase):

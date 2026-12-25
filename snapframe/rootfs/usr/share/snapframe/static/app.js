@@ -1,4 +1,4 @@
-// app.js: slideshow, album picker, upload and night mode. Plain ES5 for old iPad Safari.
+// app.js: slideshow, tap controls, album picker and night mode. Plain ES5 for old iPad Safari.
 (function () {
   // Tap zones (README, "Controls"). The top zone opens and closes the menu and wins over the thirds below it: the top
   // TOP_ZONE of the screen's height, at least TOP_ZONE_MIN_PX. The rest is split into thirds: left = previous,
@@ -132,7 +132,7 @@
       if (!r) { return; }
       photos = $("shuffle").checked ? shuffle(r.photos.slice()) : r.photos.slice().reverse();
       idx = -1;
-      if (!photos.length) { say("No photos yet. Tap the top of the screen, then Upload."); return; }
+      if (!photos.length) { say("No photos yet. Add some to the shared album."); return; }
       advance();
     });
   }
@@ -166,7 +166,7 @@
       }
       var where = photos.indexOf(current);
       if (where >= 0) { idx = where; return; }
-      if (!photos.length) { photos = []; say("No photos yet. Tap the top of the screen, then Upload."); return; }
+      if (!photos.length) { photos = []; say("No photos yet. Add some to the shared album."); return; }
       if (paused) { idx = Math.min(idx, photos.length) - 1; return; }  // keep the picture; the next tap moves on
       idx = -1;
       advance();
@@ -193,27 +193,6 @@
     menuTimer = setTimeout(closeMenu, 20000);
   }
   function closeMenu() { $("menu").style.display = "none"; }
-
-  function upload(files) {
-    var queue = Array.prototype.slice.call(files), ok = 0, failed = 0, album = $("album").value;
-    function next() {
-      if (!queue.length) {
-        $("status").textContent = "Uploaded " + ok + (failed ? ", failed " + failed : "");
-        loadPhotos();
-        return;
-      }
-      var f = queue.shift(), form = new FormData(), x = new XMLHttpRequest();
-      form.append("file", f);
-      form.append("album", album);
-      x.open("POST", "upload");
-      x.setRequestHeader("X-Requested-With", "snapframe");
-      x.onload = function () { if (x.status === 200) { ok++; } else { failed++; } next(); };
-      x.onerror = function () { failed++; next(); };
-      $("status").textContent = "Uploading " + f.name + " (" + queue.length + " more)";
-      x.send(form);
-    }
-    next();
-  }
 
   // No bounce, pinch or double-tap zoom: the page is a fixed frame. Only the menu may take touches.
   document.addEventListener("touchmove", function (e) {
@@ -262,7 +241,6 @@
   });
   $("album").addEventListener("change", function () { store("album", $("album").value); loadPhotos(); });
   $("shuffle").addEventListener("change", function () { store("shuffle", this.checked ? "1" : "0"); loadPhotos(); });
-  $("file").addEventListener("change", function () { if (this.files.length) { upload(this.files); } });
 
   $("shuffle").checked = store("shuffle") === "1";
   getJSON("config", function (c) {
